@@ -14,9 +14,14 @@ import { useFocusEffect } from 'expo-router';
 import { loadMovies } from '../../src/services/movieStorage';
 import { cinemas, loadCinemas } from '../../src/models/cinema';
 import {
+  DEFAULT_SHOWTIME_CAPACITY,
+  assertFutureSchedule,
   createShowtime,
   deleteShowtime,
+  getRemainingTicketsForMovie,
+  getRemainingTicketsForShowtime,
   loadShowtimes,
+  parseDateTimeInputs,
   updateShowtime,
 } from '../../src/services/showtimeStorage';
 
@@ -26,6 +31,13 @@ function getTodayDateString() {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+function getDefaultUpcomingTimeString() {
+  const next = new Date(Date.now() + 2 * 60 * 60 * 1000);
+  const hr = String(next.getHours()).padStart(2, '0');
+  const min = String(next.getMinutes()).padStart(2, '0');
+  return `${hr}:${min}`;
 }
 
 function formatSlot(isoString) {
@@ -44,18 +56,45 @@ export default function AdminShowtimesScreen() {
   const [movies, setMovies] = useState([]);
   const [cinemaList, setCinemaList] = useState([]);
   const [showtimes, setShowtimes] = useState([]);
+  const [remainingByShowtime, setRemainingByShowtime] = useState({});
+  const [remainingByMovie, setRemainingByMovie] = useState({});
 
   const [selectedMovieId, setSelectedMovieId] = useState('');
-  const [selectedCinemaId, setSelectedCinemaId] = useState(''); // '' = All cinemas
+  const [selectedCinemaId, setSelectedCinemaId] = useState('');
   const [dateStr, setDateStr] = useState(getTodayDateString);
-  const [timeStr, setTimeStr] = useState('14:00');
+  const [timeStr, setTimeStr] = useState(getDefaultUpcomingTimeString);
+  const [totalSeatsStr, setTotalSeatsStr] = useState(String(DEFAULT_SHOWTIME_CAPACITY));
   const [editingId, setEditingId] = useState(null);
+
+  const computeTicketCounts = useCallback(async (movieList, showtimeList) => {
+    const slotEntries = await Promise.all(
+      (showtimeList || []).map(async (slot) => {
+        const rem = await getRemainingTicketsForShowtime(
+          slot.movieId,
+          slot.showtimeId,
+          slot.cinemaId,
+          slot.totalSeats ?? DEFAULT_SHOWTIME_CAPACITY
+        );
+        return [slot.showtimeId, rem];
+      })
+    );
+
+    const movieEntries = await Promise.all(
+      (movieList || []).map(async (m) => {
+        const rem = await getRemainingTicketsForMovie(m.movieId);
+        return [String(m.movieId), rem];
+      })
+    );
+
+    setRemainingByShowtime(Object.fromEntries(slotEntries));
+    setRemainingByMovie(Object.fromEntries(movieEntries));
+  }, []);
 
   const refreshData = useCallback(async () => {
     const [storedMovies, storedCinemas, storedShowtimes] = await Promise.all([
       loadMovies(),
       loadCinemas(),
-      loadShowtimes(),
+      loadShowtimes({ upcomingOnly: true }),
     ]);
     const validMovies = storedMovies || [];
     const validCinemas = storedCinemas?.length ? storedCinemas : cinemas;
@@ -63,11 +102,12 @@ export default function AdminShowtimesScreen() {
     setMovies(validMovies);
     setCinemaList(validCinemas);
     setShowtimes(storedShowtimes || []);
+    await computeTicketCounts(validMovies, storedShowtimes || []);
 
     if (!selectedMovieId && validMovies.length > 0) {
       setSelectedMovieId(String(validMovies[0].movieId));
     }
-  }, [selectedMovieId]);
+  }, [computeTicketCounts, selectedMovieId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -78,56 +118,56 @@ export default function AdminShowtimesScreen() {
   const resetForm = () => {
     setEditingId(null);
     setDateStr(getTodayDateString());
-    setTimeStr('14:00');
+    setTimeStr(getDefaultUpcomingTimeString());
+    setTotalSeatsStr(String(DEFAULT_SHOWTIME_CAPACITY));
   };
 
   const handleSaveShowtime = async () => {
     if (!selectedMovieId) {
-      Alert.alert('Failed to Save Showtime', 'Add a movie first before creating a showtime.');
+      Alert.alert(
+        'Failed to Save Showtime',
+        'Add a movie first before creating a showtime.'
+      );
       return;
     }
 
     try {
+      const dt = parseDateTimeInputs(dateStr, timeStr);
+      assertFutureSchedule(dt);
+
+      const parsedSeats = Number(totalSeatsStr);
+      const validSeats =
+        Number.isFinite(parsedSeats) && parsedSeats > 0
+          ? Math.floor(parsedSeats)
+          : DEFAULT_SHOWTIME_CAPACITY;
+
       if (editingId) {
-        const cleanDate = dateStr.trim();
-        const cleanTime = timeStr.trim();
-        const [y, m, d] = cleanDate.split('-').map(Number);
-        const [hr, min] = cleanTime.split(':').map(Number);
-        const dt = new Date(y, (m || 1) - 1, d || 1, hr, min, 0, 0);
-
-        if (
-          !Number.isFinite(y) ||
-          !Number.isFinite(m) ||
-          !Number.isFinite(d) ||
-          !Number.isFinite(hr) ||
-          !Number.isFinite(min) ||
-          Number.isNaN(dt.getTime()) ||
-          hr > 23 ||
-          min > 59
-        ) {
-          throw new Error('Use YYYY-MM-DD for date and HH:MM (24-hour) for time.');
-        }
-
-        const updated = await updateShowtime(editingId, {
+        await updateShowtime(editingId, {
           movieId: String(selectedMovieId),
           cinemaId: selectedCinemaId ? String(selectedCinemaId) : '',
           schedule: dt.toISOString(),
+          totalSeats: validSeats,
         });
-        setShowtimes(updated);
+        const upcoming = await loadShowtimes({ upcomingOnly: true });
+        setShowtimes(upcoming);
+        await computeTicketCounts(movies, upcoming);
         resetForm();
         Alert.alert('Showtime Updated', 'Screening schedule was updated.');
       } else {
-        const updated = await createShowtime({
+        await createShowtime({
           movieId: selectedMovieId,
           cinemaId: selectedCinemaId,
           dateStr,
           timeStr,
+          totalSeats: validSeats,
         });
-        setShowtimes(updated);
+        const upcoming = await loadShowtimes({ upcomingOnly: true });
+        setShowtimes(upcoming);
+        await computeTicketCounts(movies, upcoming);
         resetForm();
         Alert.alert(
           'Showtime Created',
-          'New screening schedule is now available for guests and members.'
+          'New upcoming screening schedule is now available.'
         );
       }
     } catch (error) {
@@ -143,6 +183,7 @@ export default function AdminShowtimesScreen() {
     setEditingId(item.showtimeId);
     setSelectedMovieId(String(item.movieId));
     setSelectedCinemaId(item.cinemaId ? String(item.cinemaId) : '');
+    setTotalSeatsStr(String(item.totalSeats ?? DEFAULT_SHOWTIME_CAPACITY));
     if (!Number.isNaN(dt.getTime())) {
       const y = dt.getFullYear();
       const m = String(dt.getMonth() + 1).padStart(2, '0');
@@ -162,21 +203,34 @@ export default function AdminShowtimesScreen() {
         style: 'destructive',
         onPress: async () => {
           try {
-            const updated = await deleteShowtime(showtimeId);
-            setShowtimes(updated);
+            await deleteShowtime(showtimeId);
+            const upcoming = await loadShowtimes({ upcomingOnly: true });
+            setShowtimes(upcoming);
+            await computeTicketCounts(movies, upcoming);
             if (editingId === showtimeId) resetForm();
             Alert.alert('Showtime Deleted', 'Screening schedule removed.');
           } catch (error) {
-            Alert.alert('Delete Failed', error?.message || 'Could not delete showtime.');
+            Alert.alert(
+              'Delete Failed',
+              error?.message || 'Could not delete showtime.'
+            );
           }
         },
       },
     ]);
   };
 
-  const filteredShowtimes = showtimes.filter(
-    (s) => !selectedMovieId || String(s.movieId) === String(selectedMovieId)
-  );
+  const nowMs = Date.now();
+  const filteredShowtimes = showtimes.filter((s) => {
+    const isFuture = new Date(s.schedule).getTime() > nowMs;
+    const matchesMovie =
+      !selectedMovieId || String(s.movieId) === String(selectedMovieId);
+    return isFuture && matchesMovie;
+  });
+
+  const activeMovieRemaining = selectedMovieId
+    ? (remainingByMovie[String(selectedMovieId)] ?? 0)
+    : 0;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -186,14 +240,19 @@ export default function AdminShowtimesScreen() {
       >
         <Text style={styles.title}>Showtime Tickets</Text>
         <Text style={styles.subtitle}>
-          Create & manage screening schedules per movie
+          Create & manage upcoming screening schedules per movie
         </Text>
 
         <View style={styles.card}>
           <Text style={styles.label}>1. Select Movie</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.chipRow}
+          >
             {movies.map((m) => {
               const active = String(m.movieId) === String(selectedMovieId);
+              const movieRem = remainingByMovie[String(m.movieId)] ?? 0;
               return (
                 <TouchableOpacity
                   key={String(m.movieId)}
@@ -201,15 +260,25 @@ export default function AdminShowtimesScreen() {
                   onPress={() => setSelectedMovieId(String(m.movieId))}
                 >
                   <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                    {m.title}
+                    {m.title} ({movieRem} left)
                   </Text>
                 </TouchableOpacity>
               );
             })}
           </ScrollView>
 
+          {selectedMovieId ? (
+            <Text style={styles.summaryText}>
+              Total Upcoming Tickets Remaining: {activeMovieRemaining}
+            </Text>
+          ) : null}
+
           <Text style={styles.label}>2. Cinema Scope (Optional)</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.chipRow}
+          >
             <TouchableOpacity
               style={[styles.chip, selectedCinemaId === '' && styles.chipActive]}
               onPress={() => setSelectedCinemaId('')}
@@ -243,7 +312,7 @@ export default function AdminShowtimesScreen() {
           <View style={styles.row}>
             <TextInput
               style={[styles.input, { flex: 1 }]}
-              placeholder="2026-11-21"
+              placeholder="2026-12-02"
               placeholderTextColor="#888"
               value={dateStr}
               onChangeText={setDateStr}
@@ -256,6 +325,16 @@ export default function AdminShowtimesScreen() {
               onChangeText={setTimeStr}
             />
           </View>
+
+          <Text style={styles.label}>4. Seat Capacity</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="50"
+            placeholderTextColor="#888"
+            keyboardType="numeric"
+            value={totalSeatsStr}
+            onChangeText={setTotalSeatsStr}
+          />
 
           <View style={styles.row}>
             <Pressable style={styles.primaryBtn} onPress={handleSaveShowtime}>
@@ -272,14 +351,20 @@ export default function AdminShowtimesScreen() {
         </View>
 
         <Text style={styles.sectionTitle}>
-          Scheduled Showtimes ({filteredShowtimes.length})
+          Upcoming Showtimes ({filteredShowtimes.length})
         </Text>
 
         {filteredShowtimes.map((item) => {
-          const movieObj = movies.find((m) => String(m.movieId) === String(item.movieId));
+          const movieObj = movies.find(
+            (m) => String(m.movieId) === String(item.movieId)
+          );
           const cinemaObj = cinemaList.find(
             (c) => String(c.cinemaId) === String(item.cinemaId)
           );
+          const rem =
+            remainingByShowtime[item.showtimeId] ??
+            item.totalSeats ??
+            DEFAULT_SHOWTIME_CAPACITY;
 
           return (
             <View key={item.showtimeId} style={styles.ticketItem}>
@@ -290,6 +375,9 @@ export default function AdminShowtimesScreen() {
                 <Text style={styles.ticketMeta}>
                   {formatSlot(item.schedule)} •{' '}
                   {cinemaObj ? cinemaObj.name : 'All Cinemas'}
+                </Text>
+                <Text style={styles.ticketMeta}>
+                  Remaining Tickets: {rem} / {item.totalSeats ?? DEFAULT_SHOWTIME_CAPACITY}
                 </Text>
               </View>
               <View style={styles.actions}>
@@ -320,6 +408,7 @@ const styles = StyleSheet.create({
   title: { color: '#fff', fontSize: 26, fontWeight: '700' },
   subtitle: { color: '#aaa', fontSize: 14, marginBottom: 4 },
   sectionTitle: { color: '#fff', fontSize: 18, fontWeight: '700', marginTop: 8 },
+  summaryText: { color: '#38BDF8', fontSize: 13, fontWeight: '600' },
   card: {
     backgroundColor: '#1A1A1A',
     padding: 14,

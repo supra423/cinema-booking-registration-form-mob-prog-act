@@ -18,13 +18,18 @@ import { useFocusEffect, router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import {
+  addDeletedMovieId,
   fetchMoviesFromApi,
+  loadDeletedMovieIds,
   loadMovies,
+  removeDeletedMovieId,
   saveMovies,
 } from '../../src/services/movieStorage';
+import { getRemainingTicketsForMovie } from '../../src/services/showtimeStorage';
 import { RegisterScreenStyles } from '../../src/Styles';
 import RuntimeClockPicker from '../../src/components/RuntimeClock';
 
+const PAGE_SIZE = 6;
 const DEFAULT_POSTER = require('../../assets/dummy-img.png');
 
 const MTRCB_RATINGS = ['G', 'PG', 'R-13', 'R-16', 'R-18'];
@@ -66,8 +71,44 @@ function extractPosterString(movie) {
   return '';
 }
 
+const AdminMovieRow = React.memo(function AdminMovieRow({
+  movie,
+  remaining,
+  onEdit,
+  onDelete,
+}) {
+  return (
+    <View style={styles.card}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.movieTitle}>{movie.title}</Text>
+        <Text style={styles.meta}>
+          {movie.category || 'Uncategorized'} • {movie.rating || 'N/A'} • ₱
+          {movie.ticketPrice ?? 250}
+        </Text>
+        <Text style={styles.remainingText}>
+          Remaining Tickets: {remaining}
+        </Text>
+      </View>
+      <View style={styles.actions}>
+        <Pressable style={styles.editBtn} onPress={() => onEdit(movie)}>
+          <Text style={styles.btnText}>Edit</Text>
+        </Pressable>
+        <Pressable
+          style={styles.delBtn}
+          onPress={() => onDelete(movie.movieId)}
+        >
+          <Text style={styles.btnText}>Delete</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+});
+
 export default function AdminMovies() {
   const [movies, setMovies] = useState([]);
+  const [page, setPage] = useState(1);
+  const [hasNextPage, setHasNextPage] = useState(true);
+  const [remainingByMovie, setRemainingByMovie] = useState({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -89,63 +130,92 @@ export default function AdminMovies() {
     item.toLowerCase().includes(searchQuery.toLowerCase().trim())
   );
 
-  const loadAdminMovies = useCallback(async (isRefresh = false) => {
-    if (isRefresh) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-
-    try {
-      const [cachedMovies, apiMovies] = await Promise.all([
-        loadMovies(),
-        fetchMoviesFromApi(),
-      ]);
-
-      const localList = Array.isArray(cachedMovies) ? cachedMovies : [];
-      const apiList = Array.isArray(apiMovies) ? apiMovies : [];
-
-      const apiIds = new Set(apiList.map((m) => String(m.movieId)));
-      const localMap = new Map(localList.map((m) => [String(m.movieId), m]));
-
-      const mergedApiMovies = apiList.map((apiMovie) => {
-        const existingLocal = localMap.get(String(apiMovie.movieId));
-        return existingLocal
-          ? {
-              ...apiMovie,
-              ...existingLocal,
-              ticketPrice:
-                Number(existingLocal.ticketPrice) > 0
-                  ? Number(existingLocal.ticketPrice)
-                  : apiMovie.ticketPrice,
-            }
-          : apiMovie;
-      });
-
-      const customOnlyMovies = localList.filter(
-        (m) => !apiIds.has(String(m.movieId))
-      );
-
-      const mergedMovies = [...customOnlyMovies, ...mergedApiMovies];
-      setMovies(mergedMovies);
-      await saveMovies(mergedMovies);
-    } catch (error) {
-      console.error('Error loading admin movies:', error);
-      const cachedMovies = await loadMovies();
-      setMovies(cachedMovies || []);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  const hydrateRemainingTickets = useCallback(async (list) => {
+    const entries = await Promise.all(
+      (list || []).map(async (m) => {
+        const rem = await getRemainingTicketsForMovie(m.movieId);
+        return [String(m.movieId), rem];
+      })
+    );
+    setRemainingByMovie(Object.fromEntries(entries));
   }, []);
+
+  const loadAdminMovies = useCallback(
+    async (targetPage = 1, isRefresh = false) => {
+      const safePage = Math.max(1, targetPage);
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+
+      try {
+        const [cachedMovies, apiPageMovies, deletedIds] = await Promise.all([
+          loadMovies(),
+          fetchMoviesFromApi(safePage, PAGE_SIZE).catch(() => []),
+          loadDeletedMovieIds(),
+        ]);
+
+        const localList = (Array.isArray(cachedMovies) ? cachedMovies : []).filter(
+          (m) => !deletedIds.has(String(m.movieId))
+        );
+        const apiList = (Array.isArray(apiPageMovies) ? apiPageMovies : []).filter(
+          (m) => !deletedIds.has(String(m.movieId))
+        );
+
+        const localMap = new Map(localList.map((m) => [String(m.movieId), m]));
+        const apiIdSet = new Set(apiList.map((m) => String(m.movieId)));
+
+        const mergedApiPage = apiList.map((apiMovie) => {
+          const existingLocal = localMap.get(String(apiMovie.movieId));
+          return existingLocal
+            ? {
+                ...apiMovie,
+                ...existingLocal,
+                ticketPrice:
+                  Number(existingLocal.ticketPrice) > 0
+                    ? Number(existingLocal.ticketPrice)
+                    : apiMovie.ticketPrice,
+              }
+            : apiMovie;
+        });
+
+        const combinedPool =
+          safePage === 1
+            ? [
+                ...localList.filter((m) => !apiIdSet.has(String(m.movieId))),
+                ...mergedApiPage,
+              ]
+            : mergedApiPage;
+
+        const pageSlice = combinedPool.slice(0, PAGE_SIZE);
+        setPage(safePage);
+        setMovies(pageSlice);
+        setHasNextPage(
+          apiPageMovies.length === PAGE_SIZE || combinedPool.length > PAGE_SIZE
+        );
+        await hydrateRemainingTickets(pageSlice);
+      } catch (error) {
+        console.error('Error loading admin movies:', error);
+        const cachedMovies = await loadMovies();
+        const slice = (cachedMovies || []).slice(0, PAGE_SIZE);
+        setMovies(slice);
+        await hydrateRemainingTickets(slice);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [hydrateRemainingTickets]
+  );
 
   useFocusEffect(
     useCallback(() => {
-      loadAdminMovies();
-    }, [loadAdminMovies])
+      loadAdminMovies(page, false);
+    }, [loadAdminMovies, page])
   );
 
-  const resetEditForm = () => {
+  const resetEditForm = useCallback(() => {
     setEditingMovieId(null);
     setTitle('');
     setCategory('Action');
@@ -158,7 +228,7 @@ export default function AdminMovies() {
     setSynopsis('');
     setIsDropdownOpen(false);
     setIsRatingDropdownOpen(false);
-  };
+  }, []);
 
   const handleCategorySearch = (text) => {
     setSearchQuery(text);
@@ -213,7 +283,7 @@ export default function AdminMovies() {
     setPosterUri(text);
   };
 
-  const handleStartEdit = (movie) => {
+  const handleStartEdit = useCallback((movie) => {
     const currentCategory = movie.category || 'Action';
     const currentRating = MTRCB_RATINGS.includes(movie.rating)
       ? movie.rating
@@ -231,7 +301,7 @@ export default function AdminMovies() {
     setSynopsis(movie.synopsis || '');
     setIsDropdownOpen(false);
     setIsRatingDropdownOpen(false);
-  };
+  }, []);
 
   const handleUpdateMovie = async () => {
     if (!editingMovieId) return;
@@ -275,31 +345,67 @@ export default function AdminMovies() {
     const hasCustomPoster = Boolean(trimmedPoster && !posterFailed);
 
     try {
-      const updated = movies.map((m) => {
-        if (String(m.movieId) !== String(editingMovieId)) return m;
+      await removeDeletedMovieId(editingMovieId);
 
+      const allStored = await loadMovies();
+      const targetExists = allStored.some(
+        (m) => String(m.movieId) === String(editingMovieId)
+      );
+
+      let updated;
+      if (targetExists) {
+        updated = allStored.map((m) => {
+          if (String(m.movieId) !== String(editingMovieId)) return m;
+
+          const nextPoster = hasCustomPoster
+            ? trimmedPoster
+            : typeof m.poster === 'number'
+              ? m.poster
+              : DEFAULT_POSTER;
+
+          return {
+            ...m,
+            title: trimmedTitle,
+            category: finalCategory,
+            rating: finalRating,
+            ticketPrice: parsedPrice,
+            runtime: runtime.trim() || '2h 00m',
+            synopsis: synopsis.trim(),
+            poster: nextPoster,
+            posterUrl: hasCustomPoster ? trimmedPoster : '',
+            showSchedule: m.showSchedule || new Date().toISOString(),
+          };
+        });
+      } else {
+        const currentItem = movies.find(
+          (m) => String(m.movieId) === String(editingMovieId)
+        );
         const nextPoster = hasCustomPoster
           ? trimmedPoster
-          : typeof m.poster === 'number'
-            ? m.poster
+          : typeof currentItem?.poster === 'number'
+            ? currentItem.poster
             : DEFAULT_POSTER;
 
-        return {
-          ...m,
-          title: trimmedTitle,
-          category: finalCategory,
-          rating: finalRating,
-          ticketPrice: parsedPrice,
-          runtime: runtime.trim() || '2h 00m',
-          synopsis: synopsis.trim(),
-          poster: nextPoster,
-          posterUrl: hasCustomPoster ? trimmedPoster : '',
-          showSchedule: m.showSchedule || new Date().toISOString(),
-        };
-      });
+        updated = [
+          {
+            ...(currentItem || {}),
+            movieId: String(editingMovieId),
+            title: trimmedTitle,
+            category: finalCategory,
+            rating: finalRating,
+            ticketPrice: parsedPrice,
+            runtime: runtime.trim() || '2h 00m',
+            synopsis: synopsis.trim(),
+            poster: nextPoster,
+            posterUrl: hasCustomPoster ? trimmedPoster : '',
+            showSchedule: currentItem?.showSchedule || new Date().toISOString(),
+          },
+          ...allStored,
+        ];
+      }
 
-      setMovies(updated);
       await saveMovies(updated);
+      await loadAdminMovies(page, false);
       resetEditForm();
       Alert.alert('Movie Updated', `"${trimmedTitle}" changes have been saved.`);
     } catch (error) {
@@ -307,31 +413,48 @@ export default function AdminMovies() {
     }
   };
 
-  const handleDeleteMovie = (movieId) => {
-    Alert.alert('Delete Movie', 'Remove this movie from the list?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          const updated = movies.filter(
-            (m) => String(m.movieId) !== String(movieId)
-          );
-          setMovies(updated);
-          await saveMovies(updated);
-          if (String(editingMovieId) === String(movieId)) {
-            resetEditForm();
-          }
+  const handleDeleteMovie = useCallback(
+    (movieId) => {
+      Alert.alert('Delete Movie', 'Remove this movie from the list?', [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            await addDeletedMovieId(movieId);
+            const allStored = await loadMovies();
+            const remainingAll = allStored.filter(
+              (m) => String(m.movieId) !== String(movieId)
+            );
+            await saveMovies(remainingAll);
+
+            if (String(editingMovieId) === String(movieId)) {
+              resetEditForm();
+            }
+            await loadAdminMovies(page, false);
+          },
         },
-      },
-    ]);
-  };
+      ]);
+    },
+    [editingMovieId, loadAdminMovies, page, resetEditForm]
+  );
 
   const handleLogout = async () => {
     await AsyncStorage.removeItem('@active_user');
-    router.dismissAll();
     router.replace('/LoginScreen');
   };
+
+  const renderMovieItem = useCallback(
+    ({ item }) => (
+      <AdminMovieRow
+        movie={item}
+        remaining={remainingByMovie[String(item.movieId)] ?? 0}
+        onEdit={handleStartEdit}
+        onDelete={handleDeleteMovie}
+      />
+    ),
+    [handleDeleteMovie, handleStartEdit, remainingByMovie]
+  );
 
   const trimmedPoster = posterUri.trim();
   const existingTarget = movies.find(
@@ -519,6 +642,26 @@ export default function AdminMovies() {
     );
   };
 
+  const renderPaginationFooter = () => (
+    <View style={styles.paginationRow}>
+      <Pressable
+        style={[styles.pageBtn, page <= 1 && styles.pageBtnDisabled]}
+        disabled={page <= 1}
+        onPress={() => loadAdminMovies(page - 1, false)}
+      >
+        <Text style={styles.btnText}>Prev</Text>
+      </Pressable>
+      <Text style={styles.pageIndicator}>Page {page} (Max {PAGE_SIZE})</Text>
+      <Pressable
+        style={[styles.pageBtn, !hasNextPage && styles.pageBtnDisabled]}
+        disabled={!hasNextPage}
+        onPress={() => loadAdminMovies(page + 1, false)}
+      >
+        <Text style={styles.btnText}>Next</Text>
+      </Pressable>
+    </View>
+  );
+
   return (
     <SafeAreaView style={styles.container}>
       <Text style={styles.title}>Admin Dashboard</Text>
@@ -530,15 +673,20 @@ export default function AdminMovies() {
         </View>
       ) : (
         <FlatList
-          data={movies}
+          data={movies.slice(0, PAGE_SIZE)}
           keyExtractor={(item) => String(item.movieId)}
+          renderItem={renderMovieItem}
+          initialNumToRender={PAGE_SIZE}
+          maxToRenderPerBatch={PAGE_SIZE}
+          windowSize={5}
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={renderEditForm}
+          ListFooterComponent={renderPaginationFooter}
           contentContainerStyle={{ paddingBottom: 140, gap: 10 }}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={() => loadAdminMovies(true)}
+              onRefresh={() => loadAdminMovies(page, true)}
               tintColor="#D62828"
               colors={['#D62828']}
             />
@@ -546,31 +694,6 @@ export default function AdminMovies() {
           ListEmptyComponent={
             <Text style={styles.empty}>No movies available.</Text>
           }
-          renderItem={({ item }) => (
-            <View style={styles.card}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.movieTitle}>{item.title}</Text>
-                <Text style={styles.meta}>
-                  {item.category || 'Uncategorized'} • {item.rating || 'N/A'} • ₱
-                  {item.ticketPrice ?? 250}
-                </Text>
-              </View>
-              <View style={styles.actions}>
-                <Pressable
-                  style={styles.editBtn}
-                  onPress={() => handleStartEdit(item)}
-                >
-                  <Text style={styles.btnText}>Edit</Text>
-                </Pressable>
-                <Pressable
-                  style={styles.delBtn}
-                  onPress={() => handleDeleteMovie(item.movieId)}
-                >
-                  <Text style={styles.btnText}>Delete</Text>
-                </Pressable>
-              </View>
-            </View>
-          )}
         />
       )}
 
@@ -682,6 +805,7 @@ const styles = StyleSheet.create({
   },
   movieTitle: { color: '#fff', fontSize: 15, fontWeight: '700' },
   meta: { color: '#aaa', fontSize: 12, marginTop: 3 },
+  remainingText: { color: '#38BDF8', fontSize: 12, fontWeight: '600', marginTop: 3 },
   actions: { flexDirection: 'row', gap: 6 },
   editBtn: {
     backgroundColor: '#2563EB',
@@ -694,6 +818,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 6,
+  },
+  paginationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    gap: 10,
+  },
+  pageBtn: {
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 6,
+  },
+  pageBtnDisabled: {
+    backgroundColor: '#334155',
+    opacity: 0.5,
+  },
+  pageIndicator: {
+    color: '#CBD5E1',
+    fontSize: 13,
+    fontWeight: '600',
   },
   loading: {
     flex: 1,

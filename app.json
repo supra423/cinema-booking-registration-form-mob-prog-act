@@ -9,7 +9,12 @@
       "checkAutomatically": "NEVER"
     },
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/sb_logo_app.png",
+    "splash": {
+      "image": "./assets/SILVER-BEAVERS-LOGO.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true
@@ -17,21 +22,29 @@
     "android": {
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
+        "foregroundImage": "./assets/sb_logo_app.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "package": "com.supra423.cinemabookingregistrationformmobprogact"
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/sb_logo_app.png"
     },
     "plugins": [
       "expo-asset",
       "expo-router",
       "expo-status-bar",
       "expo-maps",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#ffffff",
+          "image": "./assets/SILVER-BEAVERS-LOGO.png",
+          "imageWidth": 200
+        }
+      ]
     ],
     "extra": {
       "router": {
