@@ -2,7 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Movie, movies as defaultMovies } from '../models/movie';
 
 const MOVIES_KEY = '@movies_list';
-export const MOVIES_API_URL = 'https://jsonfakery.com/movies/paginated?page=1';
+const DELETED_MOVIES_KEY = '@deleted_movie_ids';
+export const MOVIES_API_BASE_URL = 'https://jsonfakery.com/movies/paginated';
 const API_TIMEOUT_MS = 4000;
 
 function toIsoSchedule(value) {
@@ -116,8 +117,41 @@ export function normalizeMovie(item) {
   );
 }
 
+export async function loadDeletedMovieIds() {
+  try {
+    const raw = await AsyncStorage.getItem(DELETED_MOVIES_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch (error) {
+    console.warn('Failed to load @deleted_movie_ids:', error);
+    return new Set();
+  }
+}
+
+export async function addDeletedMovieId(movieId) {
+  const targetId = String(movieId ?? '').trim();
+  if (!targetId) return;
+  const ids = await loadDeletedMovieIds();
+  ids.add(targetId);
+  await AsyncStorage.setItem(DELETED_MOVIES_KEY, JSON.stringify([...ids]));
+}
+
+export async function removeDeletedMovieId(movieId) {
+  const targetId = String(movieId ?? '').trim();
+  if (!targetId) return;
+  const ids = await loadDeletedMovieIds();
+  if (ids.delete(targetId)) {
+    await AsyncStorage.setItem(DELETED_MOVIES_KEY, JSON.stringify([...ids]));
+  }
+}
+
 export async function saveMovies(movieList) {
-  const list = Array.isArray(movieList) ? movieList : [];
+  const deletedIds = await loadDeletedMovieIds();
+  const list = Array.isArray(movieList)
+    ? movieList.filter((m) => !deletedIds.has(String(m?.movieId)))
+    : [];
+
   const serialized = list.map((movie) => {
     const apiData = buildApiData(movie);
 
@@ -145,13 +179,23 @@ export async function saveMovies(movieList) {
 
 export async function loadMovies() {
   try {
-    const stored = await AsyncStorage.getItem(MOVIES_KEY);
+    const [stored, deletedIds] = await Promise.all([
+      AsyncStorage.getItem(MOVIES_KEY),
+      loadDeletedMovieIds(),
+    ]);
+
     if (!stored) {
-      return defaultMovies;
+      return defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
     }
 
     const parsed = JSON.parse(stored);
-    return Array.isArray(parsed) ? parsed.map(normalizeMovie) : defaultMovies;
+    if (!Array.isArray(parsed)) {
+      return defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
+    }
+
+    return parsed
+      .filter((item) => !deletedIds.has(String(item?.movieId ?? item?.movie_id ?? item?.id)))
+      .map(normalizeMovie);
   } catch (error) {
     console.warn('Failed to load @movies_list, resetting corrupted/oversized entry:', error);
     try {
@@ -163,21 +207,35 @@ export async function loadMovies() {
   }
 }
 
-export async function fetchMoviesFromApi() {
+export async function fetchMoviesFromApi(page = 1, pageSize = 6) {
+  const safePage = Math.max(1, Number(page) || 1);
+  const safePageSize = Math.max(1, Number(pageSize) || 6);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
 
   try {
-    const response = await fetch(MOVIES_API_URL, { signal: controller.signal });
+    const url = `${MOVIES_API_BASE_URL}?page=${safePage}&limit=${safePageSize}`;
+    const response = await fetch(url, { signal: controller.signal });
 
     if (!response.ok) {
       throw new Error(`Movie API request failed: ${response.status}`);
     }
 
     const payload = await response.json();
-    const apiMovies = Array.isArray(payload?.data) ? payload.data : [];
+    const rawItems = Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload)
+        ? payload
+        : [];
 
-    return apiMovies.filter((item) => !item.adult).map(normalizeMovie);
+    const deletedIds = await loadDeletedMovieIds();
+    const normalized = rawItems
+      .filter((item) => !item?.adult)
+      .map(normalizeMovie)
+      .filter((movie) => !deletedIds.has(String(movie.movieId)));
+
+    // Slice to requested pageSize in case the upstream API ignores limit
+    return normalized.slice(0, safePageSize);
   } finally {
     clearTimeout(timeoutId);
   }
