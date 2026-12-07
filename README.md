@@ -3,7 +3,7 @@
 **Version 1.0 · Android (APK)**
 
 Prepared by: SILVER BEAVERS
-1. Camanning, Chedmet
+1. Camanning, Chedsmet
 2. Mabaylan, Patricia Grace E.
 3. Roa, Alexus Enzo
 4. Sabines, Kyla O.
