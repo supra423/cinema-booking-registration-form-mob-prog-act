@@ -9,7 +9,7 @@
       "checkAutomatically": "NEVER"
     },
     "orientation": "portrait",
-    "icon": "./assets/sb_logo_app.png",
+    "icon": "./assets/sb_logo_app_cropped.png",
     "splash": {
       "image": "./assets/SILVER-BEAVERS-LOGO.png",
       "resizeMode": "contain",
@@ -22,12 +22,12 @@
     "android": {
       "adaptiveIcon": {
         "backgroundColor": "#111111",
-        "foregroundImage": "./assets/sb_logo_app.png"
+        "foregroundImage": "./assets/sb_logo_app_cropped.png"
       },
       "package": "com.supra423.cinemabookingregistrationformmobprogact"
     },
     "web": {
-      "favicon": "./assets/sb_logo_app.png"
+      "favicon": "./assets/sb_logo_app_cropped.png"
     },
     "plugins": [
       "expo-asset",
@@ -40,7 +40,7 @@
         {
           "backgroundColor": "#0A0A0A",
           "image": "./assets/SILVER-BEAVERS-LOGO.png",
-          "imageWidth": 220
+          "imageWidth": 250
         }
       ]
     ],
