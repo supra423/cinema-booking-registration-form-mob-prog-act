@@ -176,7 +176,6 @@ function getCinemaRemainingInfo(movie, targetCinemaId, customShowtimes, cinemaLi
 export default function ShowingContent({ onMoviePress, currentUser, movies = [] }) {
     const { width } = useWindowDimensions();
     const pathname = usePathname();
-    const center_first_and_last_movies = width * -0.14;
 
     const [customShowtimes, setCustomShowtimes] = useState([]);
     const [cinemaList, setCinemaList] = useState(Array.isArray(cinemas) ? cinemas : []);
@@ -264,11 +263,8 @@ export default function ShowingContent({ onMoviePress, currentUser, movies = [] 
                     const isFirst = index === 0;
                     const isLast = index === displayedMovies.length - 1;
 
-                    let extraStyle = {};
-                    if (isFirst) extraStyle = { marginLeft: center_first_and_last_movies };
-                    if (isLast) extraStyle = { marginRight: center_first_and_last_movies };
-
-                    const rawPoster = movie?.poster || movie?.poster_url || movie?.image || '';
+                    const rawPoster =
+                        movie?.poster || movie?.posterUrl || movie?.poster_uri || movie?.poster_url || movie?.image || '';
                     const trimmedPoster =
                         typeof rawPoster === 'object' && rawPoster !== null && rawPoster.uri
                             ? String(rawPoster.uri).trim()
@@ -320,7 +316,14 @@ export default function ShowingContent({ onMoviePress, currentUser, movies = [] 
                                                 ? ShowingScreenStyles.imageEdge
                                                 : ShowingScreenStyles.imageMiddle,
                                         ]}
-                                        onError={(e) => console.log('Image loading error:', e.nativeEvent.error)}
+                                        onError={(e) =>
+                                            console.log(
+                                                'Image loading error:',
+                                                displayTitle,
+                                                trimmedPoster || 'FALLBACK_ASSET',
+                                                e.nativeEvent?.error
+                                            )
+                                        }
                                     />
                                 </TouchableOpacity>
                             </View>

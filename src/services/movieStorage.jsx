@@ -4,17 +4,78 @@ import { supabase } from '../lib/supabase';
 
 const MOVIES_KEY = '@movies_list';
 const DELETED_MOVIES_KEY = '@deleted_movie_ids';
+const POSTERS_BUCKET = 'posters';
+
+function extractUriString(raw) {
+  if (!raw) return '';
+  if (typeof raw === 'string') return raw.trim();
+  if (typeof raw === 'object' && typeof raw.uri === 'string') return raw.uri.trim();
+  return '';
+}
+
+function isRemoteHttpUrl(uri) {
+  return typeof uri === 'string' && /^https?:\/\//i.test(uri.trim());
+}
+
+function isLocalFileUri(uri) {
+  return typeof uri === 'string' && /^(file|content|ph|assets-library):\/\//i.test(uri.trim());
+}
+
+function guessExtensionAndMime(uri) {
+  const clean = String(uri || '').split('?')[0].toLowerCase();
+  if (clean.endsWith('.png')) return { ext: 'png', mime: 'image/png' };
+  if (clean.endsWith('.webp')) return { ext: 'webp', mime: 'image/webp' };
+  return { ext: 'jpg', mime: 'image/jpeg' };
+}
+
+/**
+ * Uploads a local gallery image (file:// or content://) to Supabase Storage
+ * and returns its public https:// URL. Returns null if upload fails or offline.
+ */
+export async function uploadMoviePosterToStorage(movieId, localUri) {
+  const uri = extractUriString(localUri);
+  if (!uri || !isLocalFileUri(uri) || !supabase) return null;
+
+  try {
+    const response = await fetch(uri);
+    const arrayBuffer = await response.arrayBuffer();
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) return null;
+
+    const { ext, mime } = guessExtensionAndMime(uri);
+    const safeId = String(movieId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filePath = `movies/${safeId}.${ext}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from(POSTERS_BUCKET)
+      .upload(filePath, arrayBuffer, {
+        contentType: mime,
+        upsert: true,
+      });
+
+    if (uploadError) {
+      console.warn('Supabase poster upload failed:', uploadError.message);
+      return null;
+    }
+
+    const { data } = supabase.storage
+      .from(POSTERS_BUCKET)
+      .getPublicUrl(filePath);
+
+    if (!data?.publicUrl) return null;
+    return `${data.publicUrl}?v=${Date.now()}`;
+  } catch (err) {
+    console.warn('Error uploading movie poster to storage:', err);
+    return null;
+  }
+}
 
 function toRemotePosterUri(poster) {
-  if (poster && typeof poster === 'object' && typeof poster.uri === 'string') {
-    const uri = poster.uri.trim();
-    if (uri && !uri.startsWith('data:image')) return uri;
-  }
-  if (typeof poster === 'string') {
-    const uri = poster.trim();
-    if (uri && !uri.startsWith('data:image')) return uri;
-  }
-  return null;
+  const uri = extractUriString(poster);
+  if (!uri || uri.startsWith('data:image')) return null;
+  if (isRemoteHttpUrl(uri)) return uri;
+  // Never store device-local gallery URIs in the shared cloud database column
+  if (isLocalFileUri(uri)) return null;
+  return uri;
 }
 
 function toIsoSchedule(value) {
@@ -31,17 +92,21 @@ function sanitizePoster(rawPoster) {
     return rawPoster;
   }
 
-  if (rawPoster && typeof rawPoster === 'object' && typeof rawPoster.uri === 'string') {
-    const uri = rawPoster.uri.trim();
-    if (!uri || uri.startsWith('data:image')) return undefined;
-    return { uri };
-  }
+  const uri = extractUriString(rawPoster);
+  if (!uri || uri.startsWith('data:image')) return undefined;
+  return { uri };
+}
 
-  if (typeof rawPoster === 'string') {
-    const trimmed = rawPoster.trim();
-    if (!trimmed || trimmed.startsWith('data:image')) return undefined;
-    return { uri: trimmed };
-  }
+function pickBestPoster(primaryPoster, secondaryPoster) {
+  const primaryUri = extractUriString(primaryPoster);
+  if (isRemoteHttpUrl(primaryUri)) return { uri: primaryUri };
+  if (typeof primaryPoster === 'number') return primaryPoster;
+  if (primaryUri) return { uri: primaryUri };
+
+  const secondaryUri = extractUriString(secondaryPoster);
+  if (isRemoteHttpUrl(secondaryUri)) return { uri: secondaryUri };
+  if (typeof secondaryPoster === 'number') return secondaryPoster;
+  if (secondaryUri) return { uri: secondaryUri };
 
   return undefined;
 }
@@ -75,12 +140,13 @@ function buildApiData(item) {
 
 function serializeMovieForDb(movie, isDeleted = false) {
   const apiData = buildApiData(movie);
+  const posterCandidate = pickBestPoster(movie?.poster, movie?.poster_uri);
   return {
     movie_id: String(movie.movieId),
     title: movie.title ?? 'Untitled Movie',
     ticket_price: Number(movie.ticketPrice) > 0 ? Number(movie.ticketPrice) : 250,
     show_schedule: toIsoSchedule(movie.showSchedule),
-    poster_uri: toRemotePosterUri(movie.poster),
+    poster_uri: toRemotePosterUri(posterCandidate),
     runtime: movie.runtime ?? '2h 00m',
     release_date: movie.releaseDate ?? null,
     category: movie.category ?? 'Uncategorized',
@@ -96,12 +162,18 @@ function serializeMovieForDb(movie, isDeleted = false) {
 }
 
 function rowToMovie(row, fallbackMovie) {
+  const resolvedPoster = pickBestPoster(
+    row?.poster_uri ? { uri: row.poster_uri } : undefined,
+    fallbackMovie?.poster ?? fallbackMovie?.poster_uri
+  );
+
   return normalizeMovie({
     movieId: row.movie_id,
     title: row.title,
     ticketPrice: row.ticket_price,
     showSchedule: row.show_schedule,
-    poster: row.poster_uri ? { uri: row.poster_uri } : fallbackMovie?.poster,
+    poster: resolvedPoster,
+    poster_uri: row?.poster_uri ?? extractUriString(resolvedPoster),
     runtime: row.runtime,
     releaseDate: row.release_date,
     category: row.category,
@@ -119,28 +191,34 @@ export function normalizeMovie(item) {
     return new Movie(String(Date.now()), 'Untitled Movie', 250, new Date());
   }
 
-  const showSchedule = new Date(item.showSchedule || Date.now());
+  const showSchedule = new Date(item.showSchedule || item.show_schedule || Date.now());
   const cast = Array.isArray(item.cast)
     ? item.cast
-    : Array.isArray(item.casts)
-      ? item.casts.map((actor) => actor?.name ?? actor).filter(Boolean)
-      : [];
+    : Array.isArray(item.cast_list)
+      ? item.cast_list
+      : Array.isArray(item.casts)
+        ? item.casts.map((actor) => actor?.name ?? actor).filter(Boolean)
+        : [];
 
   const category = Array.isArray(item.genres)
     ? item.genres.map((genre) => genre?.name ?? genre).filter(Boolean).join(', ')
     : item.category ?? item.genre ?? 'Uncategorized';
 
   const poster = sanitizePoster(
-    item.poster ?? item.posterUrl ?? item.poster_url ?? item.poster_path
+    item.poster ??
+      item.poster_uri ??
+      item.posterUrl ??
+      item.poster_url ??
+      item.poster_path
   );
 
-  const parsedPrice = Number(item.ticketPrice ?? 250);
+  const parsedPrice = Number(item.ticketPrice ?? item.ticket_price ?? 250);
   const ticketPrice =
     Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : 250;
 
   const apiData = buildApiData(item);
 
-  return new Movie(
+  const normalized = new Movie(
     String(item.movieId ?? item.movie_id ?? item.id ?? Date.now()),
     item.title ?? item.original_title ?? item.name ?? 'Untitled Movie',
     ticketPrice,
@@ -166,6 +244,13 @@ export function normalizeMovie(item) {
       voteAverage: apiData.vote_average,
     }
   );
+
+  const uriStr = extractUriString(poster);
+  if (uriStr) {
+    normalized.poster_uri = uriStr;
+  }
+
+  return normalized;
 }
 
 export async function loadDeletedMovieIds() {
@@ -223,21 +308,47 @@ export async function removeDeletedMovieId(movieId) {
   }
 }
 
-export async function saveMovies(movieList, { syncRemote = true } = {}) {
+export async function saveMovies(movieList, { syncRemote = true, uploadLocalPosters = true } = {}) {
   const deletedIds = await loadDeletedMovieIds();
   const list = Array.isArray(movieList)
-    ? movieList.filter((m) => !deletedIds.has(String(m?.movieId)))
+    ? movieList.filter((m) => !deletedIds.has(String(m?.movieId ?? m?.movie_id)))
     : [];
 
-  const serialized = list.map((movie) => {
+  const preparedList = [];
+  for (const movie of list) {
+    let poster = sanitizePoster(
+      movie?.poster ?? movie?.poster_uri ?? movie?.posterUrl ?? movie?.poster_url
+    );
+    const currentUri = extractUriString(poster);
+
+    if (uploadLocalPosters && isLocalFileUri(currentUri)) {
+      const uploadedUrl = await uploadMoviePosterToStorage(
+        movie?.movieId ?? movie?.movie_id,
+        currentUri
+      );
+      if (uploadedUrl) {
+        poster = { uri: uploadedUrl };
+      }
+    }
+
+    preparedList.push({
+      ...movie,
+      poster,
+      poster_uri: extractUriString(poster) || null,
+    });
+  }
+
+  const serialized = preparedList.map((movie) => {
     const apiData = buildApiData(movie);
+    const posterVal = sanitizePoster(movie.poster);
 
     return {
-      movieId: String(movie.movieId),
+      movieId: String(movie.movieId ?? movie.movie_id),
       title: movie.title,
       ticketPrice: Number(movie.ticketPrice) > 0 ? Number(movie.ticketPrice) : 250,
       showSchedule: toIsoSchedule(movie.showSchedule),
-      poster: sanitizePoster(movie.poster),
+      poster: posterVal,
+      poster_uri: extractUriString(posterVal) || null,
       runtime: movie.runtime ?? '2h 00m',
       releaseDate: movie.releaseDate,
       category: movie.category,
@@ -272,7 +383,10 @@ export async function syncMoviesFromSupabase(localMovies = []) {
 
   const deletedIds = await loadDeletedMovieIds();
   const fallbackById = new Map(
-    [...defaultMovies, ...localMovies].map((m) => [String(m.movieId), m])
+    [...defaultMovies, ...(Array.isArray(localMovies) ? localMovies : [])].map((m) => [
+      String(m?.movieId ?? m?.movie_id),
+      m,
+    ])
   );
 
   for (const row of data) {
@@ -284,7 +398,7 @@ export async function syncMoviesFromSupabase(localMovies = []) {
 
   if (data.length === 0) {
     const initial = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
-    await saveMovies(initial, { syncRemote: true });
+    await saveMovies(initial, { syncRemote: true, uploadLocalPosters: false });
     return initial;
   }
 
@@ -292,7 +406,18 @@ export async function syncMoviesFromSupabase(localMovies = []) {
     .filter((row) => !row.is_deleted && !deletedIds.has(String(row.movie_id)))
     .map((row) => rowToMovie(row, fallbackById.get(String(row.movie_id))));
 
-  await saveMovies(remoteActiveMovies, { syncRemote: false });
+  // Never overwrite non-empty local/default movies with an empty remote active list
+  if (remoteActiveMovies.length === 0) {
+    const fallbackList =
+      Array.isArray(localMovies) && localMovies.length > 0
+        ? localMovies
+            .filter((m) => !deletedIds.has(String(m?.movieId ?? m?.movie_id)))
+            .map(normalizeMovie)
+        : defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
+    return fallbackList;
+  }
+
+  await saveMovies(remoteActiveMovies, { syncRemote: false, uploadLocalPosters: false });
   return remoteActiveMovies;
 }
 
@@ -307,7 +432,7 @@ export async function loadMovies() {
 
     if (!stored) {
       localList = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
-      await saveMovies(localList, { syncRemote: false });
+      await saveMovies(localList, { syncRemote: false, uploadLocalPosters: false });
     } else {
       const parsed = JSON.parse(stored);
       localList = Array.isArray(parsed)
@@ -327,7 +452,7 @@ export async function loadMovies() {
   }
 
   const synced = await syncMoviesFromSupabase(localList);
-  return Array.isArray(synced) ? synced : localList;
+  return Array.isArray(synced) && synced.length > 0 ? synced : localList;
 }
 
 export async function fetchMoviesFromApi(page = 1, pageSize = 6) {

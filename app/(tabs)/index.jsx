@@ -1,8 +1,9 @@
 import React, { useState, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useRouter, useFocusEffect } from "expo-router";
+import { useRouter, useFocusEffect } from 'expo-router';
 import ShowingContent from '../../src/components/showingContents';
-import { fetchMoviesFromApi, loadMovies, saveMovies } from '../../src/services/movieStorage';
+import { loadMovies, saveMovies } from '../../src/services/movieStorage';
+import { movies as defaultMovies } from '../../src/models/movie';
 
 function parseStoredUser(raw) {
   if (!raw || typeof raw !== 'string') return null;
@@ -17,7 +18,9 @@ function parseStoredUser(raw) {
 export default function HomeTab() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState(null);
-  const [movies, setMovies] = useState([]);
+  const [movies, setMovies] = useState(
+    Array.isArray(defaultMovies) ? defaultMovies : []
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -34,26 +37,27 @@ export default function HomeTab() {
         });
 
       loadMovies()
-        .then((localMovies) => {
+        .then((loadedMovies) => {
           if (!active) return;
-          if (Array.isArray(localMovies) && localMovies.length > 0) {
-            setMovies(localMovies);
-            return null;
+          if (Array.isArray(loadedMovies) && loadedMovies.length > 0) {
+            setMovies(loadedMovies);
+            return;
           }
 
-          return fetchMoviesFromApi().then((apiMovies) => {
-            if (!active) return null;
-            const safeMovies = Array.isArray(apiMovies) ? apiMovies : [];
-            setMovies(safeMovies);
-            if (safeMovies.length > 0) {
-              saveMovies(safeMovies).catch(() => {});
-            }
-            return safeMovies;
-          });
+          const fallback = Array.isArray(defaultMovies) ? defaultMovies : [];
+          setMovies(fallback);
+          if (fallback.length > 0) {
+            saveMovies(fallback, { syncRemote: false, uploadLocalPosters: false }).catch(
+              () => {}
+            );
+          }
         })
         .catch((err) => {
           if (err?.name !== 'AbortError') {
             console.warn('Failed to load movies:', err);
+          }
+          if (active && Array.isArray(defaultMovies) && defaultMovies.length > 0) {
+            setMovies(defaultMovies);
           }
         });
 
