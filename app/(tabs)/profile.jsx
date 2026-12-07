@@ -226,9 +226,23 @@ export default function Profile() {
           )}
         </View>
 
-        <Button title="Update Profile" onPress={() => router.push("/UpdateProfileScreen")} />
-        <Button title="Change Password" onPress={() => router.push("/ChangePasswordScreen")} />
-        <Button title="Log Out" onPress={confirmLogout} />
+        <View style={profileStyles.buttonsContainer}>
+          <Button
+            style={profileStyles.actionButton}
+            title="Update Profile"
+            onPress={() => router.push("/UpdateProfileScreen")}
+          />
+          <Button
+            style={profileStyles.actionButton}
+            title="Change Password"
+            onPress={() => router.push("/ChangePasswordScreen")}
+          />
+          <Button
+            style={profileStyles.actionButton}
+            title="Log Out"
+            onPress={confirmLogout}
+          />
+        </View>
         <Pressable onPress={deleteAccount} style={profileStyles.deleteButton}>
           <Text style={profileStyles.deleteText}>Delete Account</Text>
         </Pressable>
@@ -265,6 +279,18 @@ const profileStyles = {
   secondaryButtonText: { color: "#FFFFFF", fontWeight: "bold" },
   activityRow: { borderTopWidth: 1, borderTopColor: "#333333", paddingVertical: 10 },
   activityMeta: { color: "#AAAAAA", fontSize: 13, marginTop: 4 },
+  buttonsContainer: {
+    width: "100%",
+    alignItems: "center",
+    gap: 12,
+  },
+  actionButton: {
+    width: "100%",
+    alignSelf: "stretch",
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 0,
+  },
   deleteButton: { alignItems: "center", padding: 14, marginTop: 8 },
   deleteText: { color: "#F87171", fontWeight: "bold" },
 };

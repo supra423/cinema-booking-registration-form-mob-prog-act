@@ -16,6 +16,11 @@ import {
   saveMovies,
 } from '../src/services/movieStorage';
 
+const SEAT_ROWS = ['A', 'B', 'C', 'D', 'E', 'F'];
+const SEATS_PER_ROW = 10;
+const TOTAL_SEATS = SEAT_ROWS.length * SEATS_PER_ROW;
+const MAX_TICKETS_PER_BOOKING = 12;
+
 function formatScreeningTime(value) {
   if (!value) return 'No schedule selected';
   const parsed = new Date(value);
@@ -31,6 +36,19 @@ function formatScreeningTime(value) {
     minute: '2-digit',
     hour12: true,
   });
+}
+
+function getOccupiedSeatsForScreening(bookings, targetMovieId, targetCinemaId, targetSchedule) {
+  const occupied = bookings
+    .filter(
+      (booking) =>
+        String(booking.movieId) === String(targetMovieId) &&
+        String(booking.cinemaId) === String(targetCinemaId) &&
+        String(booking.schedule) === String(targetSchedule)
+    )
+    .flatMap((booking) => booking.seats || []);
+
+  return [...new Set(occupied)];
 }
 
 export default function TicketSelectionScreen() {
@@ -86,15 +104,9 @@ export default function TicketSelectionScreen() {
 
         const storedBookings = await AsyncStorage.getItem('@bookings');
         const bookings = storedBookings ? JSON.parse(storedBookings) : [];
-        const occupied = bookings
-          .filter(
-            (booking) =>
-              String(booking.movieId) === String(movieId) &&
-              String(booking.cinemaId) === String(cinemaId) &&
-              String(booking.schedule) === String(schedule)
-          )
-          .flatMap((booking) => booking.seats || []);
-        setOccupiedSeats([...new Set(occupied)]);
+        setOccupiedSeats(
+          getOccupiedSeatsForScreening(bookings, movieId, cinemaId, schedule)
+        );
       } catch (error) {
         setMovie(null);
       } finally {
@@ -104,6 +116,34 @@ export default function TicketSelectionScreen() {
 
     loadSelectedMovie();
   }, [movieId, cinemaId, schedule, quantityParam, selectedSeatsParam]);
+
+  const validOccupiedCount = occupiedSeats.filter((seat) => {
+    const row = seat.charAt(0);
+    const col = Number(seat.slice(1));
+    return SEAT_ROWS.includes(row) && col >= 1 && col <= SEATS_PER_ROW;
+  }).length;
+
+  const remainingTickets = Math.max(0, TOTAL_SEATS - validOccupiedCount);
+  const maxSelectableTickets = Math.min(
+    MAX_TICKETS_PER_BOOKING,
+    remainingTickets
+  );
+  const isSoldOut = remainingTickets === 0;
+
+  useEffect(() => {
+    if (loading) return;
+
+    setSelectedSeats((current) =>
+      current
+        .filter((seat) => !occupiedSeats.includes(seat))
+        .slice(0, maxSelectableTickets)
+    );
+
+    setQuantity((current) => {
+      if (maxSelectableTickets === 0) return 0;
+      return Math.max(1, Math.min(maxSelectableTickets, current));
+    });
+  }, [loading, occupiedSeats, maxSelectableTickets]);
 
   if (loading) {
     return (
@@ -136,13 +176,22 @@ export default function TicketSelectionScreen() {
   const total = quantity * price;
 
   const changeQuantity = (nextQuantity) => {
-    const safeQuantity = Math.max(1, Math.min(12, nextQuantity));
+    if (maxSelectableTickets === 0) {
+      setQuantity(0);
+      setSelectedSeats([]);
+      return;
+    }
+
+    const safeQuantity = Math.max(
+      1,
+      Math.min(maxSelectableTickets, nextQuantity)
+    );
     setQuantity(safeQuantity);
     setSelectedSeats((current) => current.slice(0, safeQuantity));
   };
 
   const toggleSeat = (seatCode) => {
-    if (occupiedSeats.includes(seatCode)) return;
+    if (occupiedSeats.includes(seatCode) || isSoldOut) return;
 
     setSelectedSeats((current) => {
       if (current.includes(seatCode)) {
@@ -159,81 +208,11 @@ export default function TicketSelectionScreen() {
     });
   };
 
-  const handleBookTickets = async () => {
-    if (selectedSeats.length !== quantity) {
-      Alert.alert(
-        'Choose seats',
-        `Please select ${quantity} seat${quantity === 1 ? '' : 's'} before booking.`
-      );
-      return;
-    }
-
+  const proceedToPayment = async () => {
     try {
       const activeUser = await AsyncStorage.getItem('@active_user');
 
-      if (activeUser) {
-        const user = JSON.parse(activeUser);
-        const storedBookings = await AsyncStorage.getItem('@bookings');
-        const bookings = storedBookings ? JSON.parse(storedBookings) : [];
-        const conflictingSeat = bookings
-          .filter(
-            (booking) =>
-              String(booking.movieId) === String(movie.movieId) &&
-              String(booking.cinemaId) === String(cinemaId) &&
-              String(booking.schedule) === String(schedule)
-          )
-          .flatMap((booking) => booking.seats || [])
-          .find((seat) => selectedSeats.includes(seat));
-
-        if (conflictingSeat) {
-          Alert.alert(
-            'Seat unavailable',
-            `Seat ${conflictingSeat} was just booked. Please choose another seat.`
-          );
-          setSelectedSeats((current) =>
-            current.filter((seat) => seat !== conflictingSeat)
-          );
-          setOccupiedSeats((current) =>
-            current.includes(conflictingSeat)
-              ? current
-              : [...current, conflictingSeat]
-          );
-          return;
-        }
-
-        const bookingId = `${Date.now()}-${movie.movieId}`;
-        bookings.unshift({
-          bookingId,
-          userId: user.userId || null,
-          userEmail: user.email,
-          movieId: movie.movieId,
-          movieTitle: movie.title,
-          cinemaId: cinemaId || 'unknown',
-          schedule: schedule || null,
-          quantity,
-          ticketPrice: price,
-          total,
-          seats: selectedSeats,
-          createdAt: new Date().toISOString(),
-        });
-
-        await AsyncStorage.setItem('@bookings', JSON.stringify(bookings));
-
-        Alert.alert(
-          'Booking Successful!',
-          `Thank you, ${user.name}! You booked ${quantity} ticket(s) for "${movie.title}" at ${cinemaId}. Seat${quantity === 1 ? '' : 's'}: ${selectedSeats.join(', ')}. Total: ₱${total}.`,
-          [
-            {
-              text: 'Choose Payment',
-              onPress: () =>
-                router.replace({
-                  pathname: '/PaymentScreen',
-                  params: { bookingId },
-                }),
-            },
-          ]
-        );
-      } else {
+      if (!activeUser) {
         Alert.alert(
           'Login Required',
           'Please log in or register an account to complete your booking.',
@@ -258,10 +237,85 @@ export default function TicketSelectionScreen() {
             },
           ]
         );
+        return;
       }
+
+      const user = JSON.parse(activeUser);
+      const storedBookings = await AsyncStorage.getItem('@bookings');
+      const bookings = storedBookings ? JSON.parse(storedBookings) : [];
+      const latestOccupied = getOccupiedSeatsForScreening(
+        bookings,
+        movie.movieId,
+        cinemaId,
+        schedule
+      );
+      const conflictingSeat = latestOccupied.find((seat) =>
+        selectedSeats.includes(seat)
+      );
+
+      if (conflictingSeat) {
+        setOccupiedSeats(latestOccupied);
+        Alert.alert(
+          'Seat unavailable',
+          `Seat ${conflictingSeat} was just booked. Please choose another seat.`
+        );
+        return;
+      }
+
+      const bookingId = `${Date.now()}-${movie.movieId}`;
+      bookings.unshift({
+        bookingId,
+        userId: user.userId || null,
+        userName: user.name || 'Guest',
+        userEmail: user.email,
+        movieId: movie.movieId,
+        movieTitle: movie.title,
+        cinemaId: cinemaId || 'unknown',
+        schedule: schedule || null,
+        quantity,
+        ticketPrice: price,
+        total,
+        seats: selectedSeats,
+        paymentStatus: 'pending',
+        createdAt: new Date().toISOString(),
+      });
+
+      await AsyncStorage.setItem('@bookings', JSON.stringify(bookings));
+
+      router.push({
+        pathname: '/PaymentScreen',
+        params: { bookingId },
+      });
     } catch (error) {
-      Alert.alert('Error', 'Failed to verify user session.');
+      Alert.alert('Error', 'Failed to proceed to payment.');
     }
+  };
+
+  const handleBookTickets = () => {
+    if (isSoldOut || quantity <= 0) {
+      Alert.alert(
+        'Sold Out',
+        'There are no tickets or seats left for this screening.'
+      );
+      return;
+    }
+
+    if (selectedSeats.length !== quantity) {
+      Alert.alert(
+        'Choose seats',
+        `Please select ${quantity} seat${quantity === 1 ? '' : 's'} before booking.`
+      );
+      return;
+    }
+
+    Alert.alert(
+      'Confirm Booking',
+      `Are you sure you want to book ${quantity} ticket${quantity === 1 ? '' : 's'}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Yes, Continue', onPress: proceedToPayment },
+      ]
+    );
   };
 
   const handleBackPress = () => {
@@ -281,18 +335,32 @@ export default function TicketSelectionScreen() {
       <Text style={styles.title}>Select Tickets</Text>
       <Text style={styles.movie}>{movie.title}</Text>
       <Text style={styles.schedule}>{formatScreeningTime(schedule)}</Text>
+      <Text style={styles.remainingTickets}>
+        {isSoldOut
+          ? '0 tickets left (Sold Out)'
+          : `${remainingTickets} of ${TOTAL_SEATS} tickets left`}
+      </Text>
 
       <Text style={styles.label}>Number of tickets</Text>
       <View style={styles.counter}>
         <TouchableOpacity
-          style={styles.control}
+          style={[
+            styles.control,
+            (isSoldOut || quantity <= 1) && styles.controlDisabled,
+          ]}
+          disabled={isSoldOut || quantity <= 1}
           onPress={() => changeQuantity(quantity - 1)}
         >
           <Text style={styles.controlText}>-</Text>
         </TouchableOpacity>
         <Text style={styles.quantity}>{quantity}</Text>
         <TouchableOpacity
-          style={styles.control}
+          style={[
+            styles.control,
+            (isSoldOut || quantity >= maxSelectableTickets) &&
+              styles.controlDisabled,
+          ]}
+          disabled={isSoldOut || quantity >= maxSelectableTickets}
           onPress={() => changeQuantity(quantity + 1)}
         >
           <Text style={styles.controlText}>+</Text>
@@ -313,16 +381,16 @@ export default function TicketSelectionScreen() {
       </View>
 
       <View style={styles.seatGrid}>
-        {['A', 'B', 'C', 'D', 'E', 'F'].map((row) => (
+        {SEAT_ROWS.map((row) => (
           <View key={row} style={styles.seatRow}>
-            {Array.from({ length: 10 }, (_, index) => {
+            {Array.from({ length: SEATS_PER_ROW }, (_, index) => {
               const seatCode = `${row}${index + 1}`;
               const occupied = occupiedSeats.includes(seatCode);
               const selected = selectedSeats.includes(seatCode);
               return (
                 <TouchableOpacity
                   key={seatCode}
-                  disabled={occupied}
+                  disabled={occupied || isSoldOut}
                   onPress={() => toggleSeat(seatCode)}
                   style={[
                     styles.seat,
@@ -349,8 +417,14 @@ export default function TicketSelectionScreen() {
       <Text style={styles.price}>Price per ticket: ₱{price}</Text>
       <Text style={styles.total}>Total: ₱{total}</Text>
 
-      <TouchableOpacity style={styles.bookButton} onPress={handleBookTickets}>
-        <Text style={styles.bookButtonText}>Book Tickets</Text>
+      <TouchableOpacity
+        style={[styles.bookButton, isSoldOut && styles.controlDisabled]}
+        disabled={isSoldOut}
+        onPress={handleBookTickets}
+      >
+        <Text style={styles.bookButtonText}>
+          {isSoldOut ? 'Sold Out' : 'Book Tickets'}
+        </Text>
       </TouchableOpacity>
     </ScrollView>
   );
@@ -363,7 +437,13 @@ const styles = StyleSheet.create({
   title: { color: '#fff', fontSize: 28, fontWeight: '700' },
   movie: { color: '#fff', fontSize: 21, marginTop: 24 },
   schedule: { color: '#aaa', marginTop: 6 },
-  label: { color: '#ddd', fontSize: 16, marginTop: 40 },
+  remainingTickets: {
+    color: '#38BDF8',
+    fontSize: 15,
+    fontWeight: '600',
+    marginTop: 8,
+  },
+  label: { color: '#ddd', fontSize: 16, marginTop: 32 },
   counter: { flexDirection: 'row', alignItems: 'center', marginTop: 14 },
   seatLabel: { color: '#fff', fontSize: 17, fontWeight: '700', marginTop: 24 },
   selectedSeats: { color: '#38BDF8', marginTop: 6, minHeight: 18 },
@@ -401,6 +481,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: 6,
   },
+  controlDisabled: { opacity: 0.4 },
   controlText: { color: '#fff', fontSize: 28 },
   quantity: { color: '#fff', fontSize: 24, width: 64, textAlign: 'center' },
   price: { color: '#bbb', fontSize: 16, marginTop: 30 },

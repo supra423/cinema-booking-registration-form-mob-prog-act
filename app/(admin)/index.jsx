@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   ActivityIndicator,
@@ -106,11 +106,13 @@ const AdminMovieRow = React.memo(function AdminMovieRow({
 
 export default function AdminMovies() {
   const [movies, setMovies] = useState([]);
+  const [allMoviesPool, setAllMoviesPool] = useState([]);
   const [page, setPage] = useState(1);
   const [hasNextPage, setHasNextPage] = useState(true);
   const [remainingByMovie, setRemainingByMovie] = useState({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [movieSearchQuery, setMovieSearchQuery] = useState('');
 
   const [editingMovieId, setEditingMovieId] = useState(null);
   const [title, setTitle] = useState('');
@@ -130,6 +132,16 @@ export default function AdminMovies() {
     item.toLowerCase().includes(searchQuery.toLowerCase().trim())
   );
 
+  const visibleMovies = useMemo(() => {
+    const trimmed = movieSearchQuery.trim().toLowerCase();
+    if (!trimmed) {
+      return movies.slice(0, PAGE_SIZE);
+    }
+    return allMoviesPool.filter((m) =>
+      String(m?.title ?? '').trim().toLowerCase().startsWith(trimmed)
+    );
+  }, [movies, allMoviesPool, movieSearchQuery]);
+
   const hydrateRemainingTickets = useCallback(async (list) => {
     const entries = await Promise.all(
       (list || []).map(async (m) => {
@@ -137,7 +149,10 @@ export default function AdminMovies() {
         return [String(m.movieId), rem];
       })
     );
-    setRemainingByMovie(Object.fromEntries(entries));
+    setRemainingByMovie((prev) => ({
+      ...prev,
+      ...Object.fromEntries(entries),
+    }));
   }, []);
 
   const loadAdminMovies = useCallback(
@@ -191,16 +206,19 @@ export default function AdminMovies() {
         const pageSlice = combinedPool.slice(0, PAGE_SIZE);
         setPage(safePage);
         setMovies(pageSlice);
+        setAllMoviesPool(localList);
         setHasNextPage(
           apiPageMovies.length === PAGE_SIZE || combinedPool.length > PAGE_SIZE
         );
-        await hydrateRemainingTickets(pageSlice);
+        await hydrateRemainingTickets([...pageSlice, ...localList]);
       } catch (error) {
         console.error('Error loading admin movies:', error);
         const cachedMovies = await loadMovies();
-        const slice = (cachedMovies || []).slice(0, PAGE_SIZE);
+        const safeCached = Array.isArray(cachedMovies) ? cachedMovies : [];
+        const slice = safeCached.slice(0, PAGE_SIZE);
         setMovies(slice);
-        await hydrateRemainingTickets(slice);
+        setAllMoviesPool(safeCached);
+        await hydrateRemainingTickets(safeCached);
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -665,6 +683,14 @@ export default function AdminMovies() {
   return (
     <SafeAreaView style={styles.container}>
       <Text style={styles.title}>Admin Dashboard</Text>
+      <TextInput
+        style={[styles.input, { marginBottom: 12 }]}
+        placeholder="Search movie by starting letter..."
+        placeholderTextColor="#888"
+        value={movieSearchQuery}
+        onChangeText={setMovieSearchQuery}
+        autoCorrect={false}
+      />
 
       {loading ? (
         <View style={styles.loading}>
@@ -673,7 +699,7 @@ export default function AdminMovies() {
         </View>
       ) : (
         <FlatList
-          data={movies.slice(0, PAGE_SIZE)}
+          data={visibleMovies}
           keyExtractor={(item) => String(item.movieId)}
           renderItem={renderMovieItem}
           initialNumToRender={PAGE_SIZE}

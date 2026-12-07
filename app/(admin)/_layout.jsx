@@ -63,6 +63,7 @@ export default function AdminLayout() {
           height: 64,
           borderTopWidth: 0,
           paddingBottom: 0,
+          paddingTop: 5,
         },
         tabBarItemStyle: {
           flex: 1,

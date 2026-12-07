@@ -61,6 +61,7 @@ export default function TabsLayout() {
           shadowOpacity: 0.3,
           shadowRadius: 6,
           paddingBottom: 0,
+          paddingTop: 5,
         },
         tabBarItemStyle: {
           height: 64,

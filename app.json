@@ -13,18 +13,16 @@
     "splash": {
       "image": "./assets/SILVER-BEAVERS-LOGO.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#0A0A0A"
     },
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/sb_logo_app.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#111111",
+        "foregroundImage": "./assets/sb_logo_app.png"
       },
       "package": "com.supra423.cinemabookingregistrationformmobprogact"
     },
@@ -40,9 +38,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#ffffff",
+          "backgroundColor": "#0A0A0A",
           "image": "./assets/SILVER-BEAVERS-LOGO.png",
-          "imageWidth": 200
+          "imageWidth": 220
         }
       ]
     ],
@@ -53,8 +51,9 @@
         }
       },
       "eas": {
-        "projectId": "0e42b6cd-f0c8-4954-b23e-ffd8a718d504"
+        "projectId": "5e4987fd-8138-40dc-b712-f73d7b990ba0"
       }
-    }
+    },
+    "owner": "chedsmet"
   }
 }

@@ -428,30 +428,6 @@ export default function RegisterScreen() {
               disabled={isSubmitting}
             />
           </View>
-
-          {registeredUser && (
-            <View style={RegisterScreenStyles.successCard}>
-              <Text style={RegisterScreenStyles.successTitle}>
-                Registration Successful!
-              </Text>
-              <Text style={RegisterScreenStyles.label}>
-                Name: {registeredUser.name}
-              </Text>
-              <Text style={RegisterScreenStyles.label}>
-                Email: {registeredUser.email}
-              </Text>
-              <Text style={RegisterScreenStyles.label}>
-                Age: {registeredUser.age}
-              </Text>
-              <Text style={RegisterScreenStyles.label}>
-                Fav Category: {registeredUser.favoriteMovieCategory}
-              </Text>
-
-              <Text style={RegisterScreenStyles.redirectText}>
-                Redirecting to Main Screen...
-              </Text>
-            </View>
-          )}
         </View>
       </KeyboardAvoidingView>
     </ScrollView>

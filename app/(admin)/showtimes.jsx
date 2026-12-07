@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -52,6 +52,11 @@ function formatSlot(isoString) {
   });
 }
 
+function getMovieInitial(title) {
+  const clean = String(title ?? '').trim();
+  return clean ? clean.charAt(0).toUpperCase() : '#';
+}
+
 export default function AdminShowtimesScreen() {
   const [movies, setMovies] = useState([]);
   const [cinemaList, setCinemaList] = useState([]);
@@ -59,6 +64,8 @@ export default function AdminShowtimesScreen() {
   const [remainingByShowtime, setRemainingByShowtime] = useState({});
   const [remainingByMovie, setRemainingByMovie] = useState({});
 
+  const [movieSearchQuery, setMovieSearchQuery] = useState('');
+  const [showSearchMatches, setShowSearchMatches] = useState(false);
   const [selectedMovieId, setSelectedMovieId] = useState('');
   const [selectedCinemaId, setSelectedCinemaId] = useState('');
   const [dateStr, setDateStr] = useState(getTodayDateString);
@@ -106,6 +113,7 @@ export default function AdminShowtimesScreen() {
 
     if (!selectedMovieId && validMovies.length > 0) {
       setSelectedMovieId(String(validMovies[0].movieId));
+      setMovieSearchQuery(String(validMovies[0].title || ''));
     }
   }, [computeTicketCounts, selectedMovieId]);
 
@@ -117,16 +125,55 @@ export default function AdminShowtimesScreen() {
 
   const resetForm = () => {
     setEditingId(null);
+    setShowSearchMatches(false);
     setDateStr(getTodayDateString());
     setTimeStr(getDefaultUpcomingTimeString());
     setTotalSeatsStr(String(DEFAULT_SHOWTIME_CAPACITY));
   };
 
+  const handleMovieSearchChange = (text) => {
+    setMovieSearchQuery(text);
+    setShowSearchMatches(true);
+
+    const trimmed = text.trim().toLowerCase();
+    if (!trimmed) {
+      setSelectedMovieId('');
+      return;
+    }
+
+    const exact = movies.find(
+      (m) => String(m.title || '').trim().toLowerCase() === trimmed
+    );
+    if (exact) {
+      setSelectedMovieId(String(exact.movieId));
+      return;
+    }
+
+    const firstMatch = movies.find((m) =>
+      String(m.title || '').toLowerCase().includes(trimmed)
+    );
+    setSelectedMovieId(firstMatch ? String(firstMatch.movieId) : '');
+  };
+
+  const matchingMovies = useMemo(() => {
+    const trimmed = movieSearchQuery.trim().toLowerCase();
+    if (!trimmed) return movies;
+    return movies.filter((m) =>
+      String(m.title || '').toLowerCase().includes(trimmed)
+    );
+  }, [movies, movieSearchQuery]);
+
   const handleSaveShowtime = async () => {
-    if (!selectedMovieId) {
+    const resolvedMovieId =
+      selectedMovieId ||
+      (matchingMovies.length === 1 ? String(matchingMovies[0].movieId) : '');
+
+    if (!resolvedMovieId) {
       Alert.alert(
         'Failed to Save Showtime',
-        'Add a movie first before creating a showtime.'
+        movies.length === 0
+          ? 'Add a movie first before creating a showtime.'
+          : 'Type and pick a valid existing movie first.'
       );
       return;
     }
@@ -143,7 +190,7 @@ export default function AdminShowtimesScreen() {
 
       if (editingId) {
         await updateShowtime(editingId, {
-          movieId: String(selectedMovieId),
+          movieId: String(resolvedMovieId),
           cinemaId: selectedCinemaId ? String(selectedCinemaId) : '',
           schedule: dt.toISOString(),
           totalSeats: validSeats,
@@ -155,7 +202,7 @@ export default function AdminShowtimesScreen() {
         Alert.alert('Showtime Updated', 'Screening schedule was updated.');
       } else {
         await createShowtime({
-          movieId: selectedMovieId,
+          movieId: resolvedMovieId,
           cinemaId: selectedCinemaId,
           dateStr,
           timeStr,
@@ -180,8 +227,13 @@ export default function AdminShowtimesScreen() {
 
   const handleStartEdit = (item) => {
     const dt = new Date(item.schedule);
+    const targetMovie = movies.find(
+      (m) => String(m.movieId) === String(item.movieId)
+    );
     setEditingId(item.showtimeId);
     setSelectedMovieId(String(item.movieId));
+    setMovieSearchQuery(targetMovie?.title || '');
+    setShowSearchMatches(false);
     setSelectedCinemaId(item.cinemaId ? String(item.cinemaId) : '');
     setTotalSeatsStr(String(item.totalSeats ?? DEFAULT_SHOWTIME_CAPACITY));
     if (!Number.isNaN(dt.getTime())) {
@@ -228,6 +280,10 @@ export default function AdminShowtimesScreen() {
     return isFuture && matchesMovie;
   });
 
+  const selectedMovieObj = movies.find(
+    (m) => String(m.movieId) === String(selectedMovieId)
+  );
+
   const activeMovieRemaining = selectedMovieId
     ? (remainingByMovie[String(selectedMovieId)] ?? 0)
     : 0;
@@ -244,32 +300,60 @@ export default function AdminShowtimesScreen() {
         </Text>
 
         <View style={styles.card}>
-          <Text style={styles.label}>1. Select Movie</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={styles.chipRow}
-          >
-            {movies.map((m) => {
-              const active = String(m.movieId) === String(selectedMovieId);
-              const movieRem = remainingByMovie[String(m.movieId)] ?? 0;
-              return (
-                <TouchableOpacity
-                  key={String(m.movieId)}
-                  style={[styles.chip, active && styles.chipActive]}
-                  onPress={() => setSelectedMovieId(String(m.movieId))}
-                >
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                    {m.title} ({movieRem} left)
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+          <Text style={styles.label}>1. Select Movie (Type to Search)</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Type movie title or starting letter..."
+            placeholderTextColor="#888"
+            value={movieSearchQuery}
+            onChangeText={handleMovieSearchChange}
+            onFocus={() => setShowSearchMatches(true)}
+            autoCorrect={false}
+          />
 
-          {selectedMovieId ? (
+          {showSearchMatches && (
+            <View style={styles.searchResultsBox}>
+              {matchingMovies.length > 0 ? (
+                matchingMovies.map((m) => {
+                  const idStr = String(m.movieId);
+                  const active = idStr === String(selectedMovieId);
+                  const movieRem = remainingByMovie[idStr] ?? 0;
+                  const initial = getMovieInitial(m.title);
+
+                  return (
+                    <TouchableOpacity
+                      key={idStr}
+                      style={[
+                        styles.searchItem,
+                        active && styles.searchItemActive,
+                      ]}
+                      onPress={() => {
+                        setSelectedMovieId(idStr);
+                        setMovieSearchQuery(String(m.title || ''));
+                        setShowSearchMatches(false);
+                      }}
+                    >
+                      <View style={styles.initialBadge}>
+                        <Text style={styles.initialBadgeText}>{initial}</Text>
+                      </View>
+                      <Text style={styles.searchItemTitle} numberOfLines={1}>
+                        {m.title}
+                      </Text>
+                      <Text style={styles.searchItemMeta}>{movieRem} left</Text>
+                    </TouchableOpacity>
+                  );
+                })
+              ) : (
+                <Text style={styles.searchEmpty}>
+                  No matching movie for "{movieSearchQuery.trim()}"
+                </Text>
+              )}
+            </View>
+          )}
+
+          {selectedMovieObj ? (
             <Text style={styles.summaryText}>
-              Total Upcoming Tickets Remaining: {activeMovieRemaining}
+              Selected: [{getMovieInitial(selectedMovieObj.title)}] {selectedMovieObj.title} • {activeMovieRemaining} tickets left
             </Text>
           ) : null}
 
@@ -329,7 +413,7 @@ export default function AdminShowtimesScreen() {
           <Text style={styles.label}>4. Seat Capacity</Text>
           <TextInput
             style={styles.input}
-            placeholder="50"
+            placeholder="60"
             placeholderTextColor="#888"
             keyboardType="numeric"
             value={totalSeatsStr}
@@ -416,6 +500,55 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   label: { color: '#ddd', fontSize: 13, fontWeight: '600', marginTop: 4 },
+  searchResultsBox: {
+    backgroundColor: '#242424',
+    borderWidth: 1,
+    borderColor: '#3B3B3B',
+    borderRadius: 6,
+    overflow: 'hidden',
+  },
+  searchItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#303030',
+  },
+  searchItemActive: {
+    backgroundColor: '#2E1818',
+  },
+  initialBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    backgroundColor: '#D62828',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  initialBadgeText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  searchItemTitle: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+    flex: 1,
+  },
+  searchItemMeta: {
+    color: '#bbb',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  searchEmpty: {
+    color: '#aaa',
+    fontSize: 13,
+    padding: 10,
+    textAlign: 'center',
+  },
   chipRow: { flexDirection: 'row', marginVertical: 2 },
   chip: {
     backgroundColor: '#262626',
