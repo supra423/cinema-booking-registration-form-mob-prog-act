@@ -20,11 +20,13 @@ export default function LoginScreen() {
   const [hidePassword, setHidePassword] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  // Forgot Password state
+  // Forgot / Reset Password state
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
   const [resetIdentifier, setResetIdentifier] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [hideCurrentPassword, setHideCurrentPassword] = useState(true);
   const [hideNewPassword, setHideNewPassword] = useState(true);
 
   const handleLogin = async () => {
@@ -105,8 +107,10 @@ export default function LoginScreen() {
 
   const openForgotModal = () => {
     setResetIdentifier(identifier.trim());
+    setCurrentPassword('');
     setNewPassword('');
     setConfirmNewPassword('');
+    setHideCurrentPassword(true);
     setHideNewPassword(true);
     setForgotModalVisible(true);
   };
@@ -114,8 +118,11 @@ export default function LoginScreen() {
   const handleResetPassword = async () => {
     const normalized = resetIdentifier.trim().toLowerCase();
 
-    if (!normalized || !newPassword || !confirmNewPassword) {
-      Alert.alert('Error', 'Please complete all password reset fields.');
+    if (!normalized || !currentPassword || !newPassword || !confirmNewPassword) {
+      Alert.alert(
+        'Error',
+        'Please enter your account, current password, new password, and confirmation.'
+      );
       return;
     }
 
@@ -152,8 +159,28 @@ export default function LoginScreen() {
         return;
       }
 
+      const verifiedIndices = matchingIndices.filter(
+        (idx) => usersList[idx]?.password === currentPassword
+      );
+
+      if (verifiedIndices.length === 0) {
+        Alert.alert(
+          'Verification Failed',
+          'Current password is incorrect for this account.'
+        );
+        return;
+      }
+
+      if (newPassword === currentPassword) {
+        Alert.alert(
+          'Same Password',
+          'New password must be different from your current password.'
+        );
+        return;
+      }
+
       const updatedUsers = usersList.map((user, idx) =>
-        matchingIndices.includes(idx)
+        verifiedIndices.includes(idx)
           ? {
               ...user,
               password: newPassword,
@@ -170,7 +197,7 @@ export default function LoginScreen() {
       setForgotModalVisible(false);
       Alert.alert(
         'Password Updated',
-        'Your password has been reset. You can now log in.'
+        'Your password has been updated. You can now log in.'
       );
     } catch (error) {
       Alert.alert('Error', 'Failed to reset password.');
@@ -316,6 +343,40 @@ export default function LoginScreen() {
               autoCapitalize="none"
               autoCorrect={false}
             />
+
+            <Text style={LoginScreenStyles.label}>Current Password</Text>
+            <View
+              style={{
+                width: '100%',
+                justifyContent: 'center',
+                marginTop: 6,
+              }}
+            >
+              <TextInput
+                secureTextEntry={hideCurrentPassword}
+                style={[
+                  LoginScreenStyles.field,
+                  { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
+                ]}
+                placeholder="Enter current password"
+                placeholderTextColor="gray"
+                value={currentPassword}
+                onChangeText={setCurrentPassword}
+              />
+              <TouchableOpacity
+                onPress={() => setHideCurrentPassword(!hideCurrentPassword)}
+                accessibilityLabel={
+                  hideCurrentPassword ? 'Show current password' : 'Hide current password'
+                }
+                style={{ position: 'absolute', right: 10, padding: 6 }}
+              >
+                {hideCurrentPassword ? (
+                  <Eye size={22} color="#111111" />
+                ) : (
+                  <EyeOff size={22} color="#111111" />
+                )}
+              </TouchableOpacity>
+            </View>
 
             <Text style={LoginScreenStyles.label}>New Password</Text>
             <View

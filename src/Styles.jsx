@@ -300,7 +300,7 @@ export const ShowingScreenStyles = StyleSheet.create({
   mainContainer: {
     flex: 1,
     backgroundColor: '#101010',
-    paddingBottom: 100,
+    paddingBottom: 60,
   },
   welcomeMessage: {
     color: '#FFFFFF',
@@ -469,8 +469,8 @@ export const HeaderStyles = StyleSheet.create({
   headerBar: {
     width: '100%',
     justifyContent: 'flex-end',
-    paddingBottom: -25,
-    paddingTop: 10,
+    paddingBottom: 20,
+    paddingTop: 20,
     backgroundColor: '#1a1a1a',
   },
   headerContent: {

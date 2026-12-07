@@ -3,8 +3,6 @@ import { Movie, movies as defaultMovies } from '../models/movie';
 
 const MOVIES_KEY = '@movies_list';
 const DELETED_MOVIES_KEY = '@deleted_movie_ids';
-export const MOVIES_API_BASE_URL = 'https://jsonfakery.com/movies/paginated';
-const API_TIMEOUT_MS = 4000;
 
 function toIsoSchedule(value) {
   if (!value) return new Date().toISOString();
@@ -185,12 +183,16 @@ export async function loadMovies() {
     ]);
 
     if (!stored) {
-      return defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
+      const seeded = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
+      await saveMovies(seeded);
+      return seeded;
     }
 
     const parsed = JSON.parse(stored);
     if (!Array.isArray(parsed)) {
-      return defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
+      const seeded = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
+      await saveMovies(seeded);
+      return seeded;
     }
 
     return parsed
@@ -210,33 +212,7 @@ export async function loadMovies() {
 export async function fetchMoviesFromApi(page = 1, pageSize = 6) {
   const safePage = Math.max(1, Number(page) || 1);
   const safePageSize = Math.max(1, Number(pageSize) || 6);
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-
-  try {
-    const url = `${MOVIES_API_BASE_URL}?page=${safePage}&limit=${safePageSize}`;
-    const response = await fetch(url, { signal: controller.signal });
-
-    if (!response.ok) {
-      throw new Error(`Movie API request failed: ${response.status}`);
-    }
-
-    const payload = await response.json();
-    const rawItems = Array.isArray(payload?.data)
-      ? payload.data
-      : Array.isArray(payload)
-        ? payload
-        : [];
-
-    const deletedIds = await loadDeletedMovieIds();
-    const normalized = rawItems
-      .filter((item) => !item?.adult)
-      .map(normalizeMovie)
-      .filter((movie) => !deletedIds.has(String(movie.movieId)));
-
-    // Slice to requested pageSize in case the upstream API ignores limit
-    return normalized.slice(0, safePageSize);
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  const allMovies = await loadMovies();
+  const startIndex = (safePage - 1) * safePageSize;
+  return allMovies.slice(startIndex, startIndex + safePageSize);
 }

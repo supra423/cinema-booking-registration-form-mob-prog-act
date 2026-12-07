@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 
 const PAYMENT_METHODS = [
   {
@@ -20,7 +21,8 @@ const PAYMENT_METHODS = [
   {
     id: 'cashless',
     title: 'Cashless Payment',
-    description: 'Choose this if you plan to pay digitally. No payment is processed in this demo.',
+    description:
+      'Choose this if you plan to pay digitally. No payment is processed in this demo.',
   },
 ];
 
@@ -51,8 +53,25 @@ export default function PaymentScreen() {
     loadBooking();
   }, [bookingId]);
 
+  const handleBackToTickets = async () => {
+    try {
+      if (booking && booking.paymentStatus === 'pending') {
+        const storedBookings = await AsyncStorage.getItem('@bookings');
+        const bookings = storedBookings ? JSON.parse(storedBookings) : [];
+        const filteredBookings = bookings.filter(
+          (item) => String(item.bookingId) !== String(booking.bookingId)
+        );
+        await AsyncStorage.setItem('@bookings', JSON.stringify(filteredBookings));
+      }
+    } catch (error) {
+      // Ignore cleanup error and still navigate back
+    } finally {
+      router.back();
+    }
+  };
+
   const confirmPaymentMethod = async () => {
-    if (!selectedMethod || !booking) return;
+    if (!selectedMethod || !booking || saving) return;
 
     setSaving(true);
     try {
@@ -67,26 +86,36 @@ export default function PaymentScreen() {
         return;
       }
 
+      const methodTitle =
+        PAYMENT_METHODS.find((method) => method.id === selectedMethod)?.title ||
+        selectedMethod;
+
       const updatedBooking = {
         ...bookings[bookingIndex],
         paymentMethod: selectedMethod,
-        paymentStatus: 'pending',
+        paymentMethodTitle: methodTitle,
+        paymentStatus: 'confirmed',
         paymentUpdatedAt: new Date().toISOString(),
       };
       bookings[bookingIndex] = updatedBooking;
       await AsyncStorage.setItem('@bookings', JSON.stringify(bookings));
       setBooking(updatedBooking);
 
-      const methodTitle = PAYMENT_METHODS.find(
-        (method) => method.id === selectedMethod
-      )?.title;
+      const seatsAvailed =
+        updatedBooking.seats && updatedBooking.seats.length > 0
+          ? updatedBooking.seats.join(', ')
+          : 'None';
+
       Alert.alert(
-        'Payment option saved',
-        `${methodTitle} was selected. Payment is still pending.`,
+        'Booking Successful!',
+        `Movie: ${updatedBooking.movieTitle}\nSeats Availed: ${seatsAvailed}\nTickets Availed: ${updatedBooking.quantity}\nTotal Amount Paid: ₱${updatedBooking.total}\nMode of Payment: ${methodTitle}`,
         [{ text: 'Done', onPress: () => router.replace('/(tabs)') }]
       );
     } catch (error) {
-      Alert.alert('Error', 'Could not save your payment option. Please try again.');
+      Alert.alert(
+        'Error',
+        'Could not save your payment option. Please try again.'
+      );
     } finally {
       setSaving(false);
     }
@@ -105,7 +134,9 @@ export default function PaymentScreen() {
     return (
       <View style={[styles.container, styles.centered]}>
         <Text style={styles.title}>Booking Not Found</Text>
-        <Text style={styles.mutedText}>Return to ticket selection and try again.</Text>
+        <Text style={styles.mutedText}>
+          Return to ticket selection and try again.
+        </Text>
         <TouchableOpacity
           style={styles.primaryButton}
           onPress={() => router.replace('/(tabs)')}
@@ -122,10 +153,18 @@ export default function PaymentScreen() {
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
+      <TouchableOpacity
+        onPress={handleBackToTickets}
+        style={styles.backButton}
+        disabled={saving}
+      >
+        <Ionicons name="arrow-back" size={28} color="#fff" />
+      </TouchableOpacity>
+
       <Text style={styles.eyebrow}>CINEMA CHECKOUT</Text>
       <Text style={styles.title}>Choose how to pay</Text>
       <Text style={styles.subtitle}>
-        Your seats are reserved. Select a payment option to continue.
+        Your seats are reserved. Select a payment option to complete your booking.
       </Text>
 
       <View style={styles.summaryCard}>
@@ -153,7 +192,9 @@ export default function PaymentScreen() {
             </View>
             <View style={styles.methodCopy}>
               <Text style={styles.methodTitle}>{method.title}</Text>
-              <Text style={styles.methodDescription}>{method.description}</Text>
+              <Text style={styles.methodDescription}>
+                {method.description}
+              </Text>
             </View>
           </TouchableOpacity>
         );
@@ -168,7 +209,7 @@ export default function PaymentScreen() {
         onPress={confirmPaymentMethod}
       >
         <Text style={styles.primaryButtonText}>
-          {saving ? 'Saving...' : 'Confirm Payment Option'}
+          {saving ? 'Confirming...' : 'Confirm Payment Option'}
         </Text>
       </TouchableOpacity>
     </ScrollView>
@@ -179,6 +220,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#101010' },
   content: { padding: 20, paddingBottom: 48 },
   centered: { justifyContent: 'center', alignItems: 'center', padding: 24 },
+  backButton: { marginBottom: 16, alignSelf: 'flex-start' },
   eyebrow: {
     color: '#D62828',
     fontSize: 12,
@@ -231,7 +273,12 @@ const styles = StyleSheet.create({
   radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#D62828' },
   methodCopy: { flex: 1 },
   methodTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
-  methodDescription: { color: '#AAAAAA', fontSize: 13, lineHeight: 19, marginTop: 5 },
+  methodDescription: {
+    color: '#AAAAAA',
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 5,
+  },
   primaryButton: {
     backgroundColor: '#D62828',
     borderRadius: 8,

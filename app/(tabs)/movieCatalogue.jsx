@@ -159,25 +159,14 @@ export default function MovieCatalogue() {
 
     const filteredMovies = useMemo(() => {
         const normalizedQuery = normalizeToken(searchQuery);
-        const queryTokens = normalizedQuery ? normalizedQuery.split(/\s+/) : [];
         const currentYear = new Date().getFullYear();
 
         return movies.filter((movie) => {
             const apiData = movie?.apiData || {};
             const titleNormalized = normalizeToken(movie?.title);
-            const searchableNormalized = normalizeToken([
-                movie?.title,
-                movie?.synopsis,
-                movie?.category,
-                apiData.original_language,
-                ...(Array.isArray(movie?.cast) ? movie.cast : []),
-            ].join(' '));
 
             const matchesSearch =
-                queryTokens.length === 0 ||
-                queryTokens.every(
-                    (token) => titleNormalized.includes(token) || searchableNormalized.includes(token)
-                );
+                !normalizedQuery || titleNormalized.startsWith(normalizedQuery);
 
             const rating = Number(
                 apiData.vote_average ??
