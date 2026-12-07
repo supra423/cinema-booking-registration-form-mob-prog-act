@@ -119,6 +119,9 @@ export default function AdminMovies() {
   const [category, setCategory] = useState('Action');
   const [rating, setRating] = useState('PG');
   const [ticketPrice, setTicketPrice] = useState('250');
+  const [popularity, setPopularity] = useState('0');
+  const [voteAverage, setVoteAverage] = useState('0');
+  const [castInput, setCastInput] = useState('');
   const [runtime, setRuntime] = useState('2h 00m');
   const [posterUri, setPosterUri] = useState('');
   const [posterFailed, setPosterFailed] = useState(false);
@@ -240,6 +243,9 @@ export default function AdminMovies() {
     setSearchQuery('Action');
     setRating('PG');
     setTicketPrice('250');
+    setPopularity('0');
+    setVoteAverage('0');
+    setCastInput('');
     setRuntime('2h 00m');
     setPosterUri('');
     setPosterFailed(false);
@@ -306,6 +312,11 @@ export default function AdminMovies() {
     const currentRating = MTRCB_RATINGS.includes(movie.rating)
       ? movie.rating
       : movie.rating || 'PG';
+    const existingCast = Array.isArray(movie.cast)
+      ? movie.cast
+      : Array.isArray(movie.cast_list)
+        ? movie.cast_list
+        : [];
 
     setEditingMovieId(String(movie.movieId));
     setTitle(movie.title || '');
@@ -313,6 +324,16 @@ export default function AdminMovies() {
     setSearchQuery(currentCategory);
     setRating(currentRating);
     setTicketPrice(String(movie.ticketPrice ?? 250));
+    setPopularity(String(movie.popularity ?? movie.apiData?.popularity ?? 0));
+    setVoteAverage(
+      String(
+        movie.voteAverage ??
+          movie.vote_average ??
+          movie.apiData?.vote_average ??
+          0
+      )
+    );
+    setCastInput(existingCast.join(', '));
     setRuntime(movie.runtime || '2h 00m');
     setPosterUri(extractPosterString(movie));
     setPosterFailed(false);
@@ -357,6 +378,37 @@ export default function AdminMovies() {
       return;
     }
 
+    const trimmedPopularity = popularity.trim();
+    const parsedPopularity =
+      trimmedPopularity === '' ? 0 : Number(trimmedPopularity);
+    if (!Number.isFinite(parsedPopularity) || parsedPopularity < 0) {
+      Alert.alert(
+        'Invalid Popularity',
+        'Please enter a valid non-negative popularity number.'
+      );
+      return;
+    }
+
+    const trimmedVoteAverage = voteAverage.trim();
+    const parsedVoteAverage =
+      trimmedVoteAverage === '' ? 0 : Number(trimmedVoteAverage);
+    if (
+      !Number.isFinite(parsedVoteAverage) ||
+      parsedVoteAverage < 0 ||
+      parsedVoteAverage > 10
+    ) {
+      Alert.alert(
+        'Invalid Vote Average',
+        'Please enter a valid vote average between 0 and 10.'
+      );
+      return;
+    }
+
+    const parsedCast = castInput
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean);
+
     const finalCategory = (category || searchQuery).trim() || 'Action';
     const finalRating = rating.trim() || 'PG';
     const trimmedPoster = posterUri.trim();
@@ -387,6 +439,9 @@ export default function AdminMovies() {
             category: finalCategory,
             rating: finalRating,
             ticketPrice: parsedPrice,
+            popularity: parsedPopularity,
+            voteAverage: parsedVoteAverage,
+            cast: parsedCast,
             runtime: runtime.trim() || '2h 00m',
             synopsis: synopsis.trim(),
             poster: nextPoster,
@@ -412,6 +467,9 @@ export default function AdminMovies() {
             category: finalCategory,
             rating: finalRating,
             ticketPrice: parsedPrice,
+            popularity: parsedPopularity,
+            voteAverage: parsedVoteAverage,
+            cast: parsedCast,
             runtime: runtime.trim() || '2h 00m',
             synopsis: synopsis.trim(),
             poster: nextPoster,
@@ -631,6 +689,41 @@ export default function AdminMovies() {
           onChangeText={setTicketPrice}
         />
 
+        <Text style={styles.label}>Popularity & Vote Average</Text>
+        <View style={styles.rowInputs}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.subLabel}>Popularity</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="e.g. 85.5"
+              placeholderTextColor="#888"
+              keyboardType="decimal-pad"
+              value={popularity}
+              onChangeText={setPopularity}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.subLabel}>Vote Average (0–10)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="e.g. 8.2"
+              placeholderTextColor="#888"
+              keyboardType="decimal-pad"
+              value={voteAverage}
+              onChangeText={setVoteAverage}
+            />
+          </View>
+        </View>
+
+        <Text style={styles.label}>Cast List (comma-separated)</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="e.g. Actor One, Actor Two, Actor Three"
+          placeholderTextColor="#888"
+          value={castInput}
+          onChangeText={setCastInput}
+        />
+
         <Text style={styles.label}>Running Time</Text>
         <RuntimeClockPicker value={runtime} onChange={setRuntime} />
 
@@ -757,6 +850,7 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   label: { color: '#ddd', fontSize: 13, fontWeight: '600', marginTop: 4 },
+  subLabel: { color: '#bbb', fontSize: 12, marginBottom: 4 },
   rowInputs: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
   input: {
     backgroundColor: '#fff',

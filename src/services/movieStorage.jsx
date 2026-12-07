@@ -1,8 +1,21 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Movie, movies as defaultMovies } from '../models/movie';
+import { supabase } from '../lib/supabase';
 
 const MOVIES_KEY = '@movies_list';
 const DELETED_MOVIES_KEY = '@deleted_movie_ids';
+
+function toRemotePosterUri(poster) {
+  if (poster && typeof poster === 'object' && typeof poster.uri === 'string') {
+    const uri = poster.uri.trim();
+    if (uri && !uri.startsWith('data:image')) return uri;
+  }
+  if (typeof poster === 'string') {
+    const uri = poster.trim();
+    if (uri && !uri.startsWith('data:image')) return uri;
+  }
+  return null;
+}
 
 function toIsoSchedule(value) {
   if (!value) return new Date().toISOString();
@@ -60,6 +73,47 @@ function buildApiData(item) {
   };
 }
 
+function serializeMovieForDb(movie, isDeleted = false) {
+  const apiData = buildApiData(movie);
+  return {
+    movie_id: String(movie.movieId),
+    title: movie.title ?? 'Untitled Movie',
+    ticket_price: Number(movie.ticketPrice) > 0 ? Number(movie.ticketPrice) : 250,
+    show_schedule: toIsoSchedule(movie.showSchedule),
+    poster_uri: toRemotePosterUri(movie.poster),
+    runtime: movie.runtime ?? '2h 00m',
+    release_date: movie.releaseDate ?? null,
+    category: movie.category ?? 'Uncategorized',
+    rating: movie.rating ?? 'PG',
+    cast_list: Array.isArray(movie.cast) ? movie.cast : [],
+    synopsis: movie.synopsis ?? '',
+    api_data: apiData,
+    popularity: apiData.popularity,
+    vote_average: apiData.vote_average,
+    is_deleted: isDeleted,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function rowToMovie(row, fallbackMovie) {
+  return normalizeMovie({
+    movieId: row.movie_id,
+    title: row.title,
+    ticketPrice: row.ticket_price,
+    showSchedule: row.show_schedule,
+    poster: row.poster_uri ? { uri: row.poster_uri } : fallbackMovie?.poster,
+    runtime: row.runtime,
+    releaseDate: row.release_date,
+    category: row.category,
+    rating: row.rating,
+    cast: Array.isArray(row.cast_list) ? row.cast_list : [],
+    synopsis: row.synopsis,
+    apiData: row.api_data ?? {},
+    popularity: row.popularity,
+    voteAverage: row.vote_average,
+  });
+}
+
 export function normalizeMovie(item) {
   if (!item || typeof item !== 'object') {
     return new Movie(String(Date.now()), 'Untitled Movie', 250, new Date());
@@ -93,7 +147,6 @@ export function normalizeMovie(item) {
     showSchedule,
     {
       poster,
-      trailerId: item.trailerId ?? '',
       runtime: item.runtime ?? '2h 00m',
       releaseDate:
         item.releaseDate ??
@@ -130,21 +183,47 @@ export async function loadDeletedMovieIds() {
 export async function addDeletedMovieId(movieId) {
   const targetId = String(movieId ?? '').trim();
   if (!targetId) return;
+
   const ids = await loadDeletedMovieIds();
   ids.add(targetId);
   await AsyncStorage.setItem(DELETED_MOVIES_KEY, JSON.stringify([...ids]));
+
+  if (supabase) {
+    const { error } = await supabase
+      .from('movies')
+      .upsert(
+        {
+          movie_id: targetId,
+          title: 'Deleted Movie',
+          show_schedule: new Date().toISOString(),
+          is_deleted: true,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'movie_id' }
+      );
+    if (error) console.warn('Supabase delete sync failed:', error.message);
+  }
 }
 
 export async function removeDeletedMovieId(movieId) {
   const targetId = String(movieId ?? '').trim();
   if (!targetId) return;
+
   const ids = await loadDeletedMovieIds();
   if (ids.delete(targetId)) {
     await AsyncStorage.setItem(DELETED_MOVIES_KEY, JSON.stringify([...ids]));
   }
+
+  if (supabase) {
+    const { error } = await supabase
+      .from('movies')
+      .update({ is_deleted: false, updated_at: new Date().toISOString() })
+      .eq('movie_id', targetId);
+    if (error) console.warn('Supabase restore sync failed:', error.message);
+  }
 }
 
-export async function saveMovies(movieList) {
+export async function saveMovies(movieList, { syncRemote = true } = {}) {
   const deletedIds = await loadDeletedMovieIds();
   const list = Array.isArray(movieList)
     ? movieList.filter((m) => !deletedIds.has(String(m?.movieId)))
@@ -159,7 +238,6 @@ export async function saveMovies(movieList) {
       ticketPrice: Number(movie.ticketPrice) > 0 ? Number(movie.ticketPrice) : 250,
       showSchedule: toIsoSchedule(movie.showSchedule),
       poster: sanitizePoster(movie.poster),
-      trailerId: movie.trailerId ?? '',
       runtime: movie.runtime ?? '2h 00m',
       releaseDate: movie.releaseDate,
       category: movie.category,
@@ -173,9 +251,54 @@ export async function saveMovies(movieList) {
   });
 
   await AsyncStorage.setItem(MOVIES_KEY, JSON.stringify(serialized));
+
+  if (syncRemote && supabase && serialized.length > 0) {
+    const rows = serialized.map((m) => serializeMovieForDb(m, false));
+    const { error } = await supabase
+      .from('movies')
+      .upsert(rows, { onConflict: 'movie_id' });
+    if (error) console.warn('Supabase save sync failed:', error.message);
+  }
+}
+
+export async function syncMoviesFromSupabase(localMovies = []) {
+  if (!supabase) return null;
+
+  const { data, error } = await supabase.from('movies').select('*');
+  if (error || !Array.isArray(data)) {
+    if (error) console.warn('Supabase pull failed:', error.message);
+    return null;
+  }
+
+  const deletedIds = await loadDeletedMovieIds();
+  const fallbackById = new Map(
+    [...defaultMovies, ...localMovies].map((m) => [String(m.movieId), m])
+  );
+
+  for (const row of data) {
+    if (row.is_deleted) {
+      deletedIds.add(String(row.movie_id));
+    }
+  }
+  await AsyncStorage.setItem(DELETED_MOVIES_KEY, JSON.stringify([...deletedIds]));
+
+  if (data.length === 0) {
+    const initial = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
+    await saveMovies(initial, { syncRemote: true });
+    return initial;
+  }
+
+  const remoteActiveMovies = data
+    .filter((row) => !row.is_deleted && !deletedIds.has(String(row.movie_id)))
+    .map((row) => rowToMovie(row, fallbackById.get(String(row.movie_id))));
+
+  await saveMovies(remoteActiveMovies, { syncRemote: false });
+  return remoteActiveMovies;
 }
 
 export async function loadMovies() {
+  let localList = [];
+
   try {
     const [stored, deletedIds] = await Promise.all([
       AsyncStorage.getItem(MOVIES_KEY),
@@ -183,21 +306,16 @@ export async function loadMovies() {
     ]);
 
     if (!stored) {
-      const seeded = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
-      await saveMovies(seeded);
-      return seeded;
+      localList = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
+      await saveMovies(localList, { syncRemote: false });
+    } else {
+      const parsed = JSON.parse(stored);
+      localList = Array.isArray(parsed)
+        ? parsed
+            .filter((item) => !deletedIds.has(String(item?.movieId ?? item?.movie_id ?? item?.id)))
+            .map(normalizeMovie)
+        : defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
     }
-
-    const parsed = JSON.parse(stored);
-    if (!Array.isArray(parsed)) {
-      const seeded = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
-      await saveMovies(seeded);
-      return seeded;
-    }
-
-    return parsed
-      .filter((item) => !deletedIds.has(String(item?.movieId ?? item?.movie_id ?? item?.id)))
-      .map(normalizeMovie);
   } catch (error) {
     console.warn('Failed to load @movies_list, resetting corrupted/oversized entry:', error);
     try {
@@ -205,8 +323,11 @@ export async function loadMovies() {
     } catch (_) {
       // ignore cleanup error
     }
-    return defaultMovies;
+    localList = defaultMovies;
   }
+
+  const synced = await syncMoviesFromSupabase(localList);
+  return Array.isArray(synced) ? synced : localList;
 }
 
 export async function fetchMoviesFromApi(page = 1, pageSize = 6) {

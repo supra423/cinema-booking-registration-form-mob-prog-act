@@ -79,19 +79,19 @@ export default function Profile() {
   }
 
   const confirmLogout = () => {
-    Alert.alert("Log out", "Are you sure you want to log out?", [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Log Out",
-        style: "destructive",
-        onPress: async () => {
-          await AsyncStorage.removeItem("@active_user");
-          router.dismissAll();
-          router.replace("/LoginScreen");
-        },
+  Alert.alert("Log out", "Are you sure you want to log out?", [
+    { text: "Cancel", style: "cancel" },
+    {
+      text: "Log Out",
+      style: "destructive",
+      onPress: async () => {
+        await AsyncStorage.removeItem("@active_user");
+        setUser(null);
+        router.replace("/LoginScreen");
       },
-    ]);
-  };
+    },
+  ]);
+};
 
   const deleteAccount = () => {
     Alert.alert("Delete account", "This permanently removes your local account data.", [
@@ -121,7 +121,7 @@ export default function Profile() {
           await AsyncStorage.setItem("@users_list", JSON.stringify(remainingUsers));
           await AsyncStorage.setItem("@bookings", JSON.stringify(remainingBookings));
           await AsyncStorage.removeItem("@active_user");
-          router.dismissAll(); //added to ensure all modals are closed before navigating
+          setUser(null);
           router.replace("/RegisterScreen");
         },
       },
