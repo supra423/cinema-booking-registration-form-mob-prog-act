@@ -338,3 +338,10 @@ The **Bookings** tab lists **All Bookings** with movie, customer, and seats. If 
 For questions or feedback, contact: [your email or team contact].
 
 SB Cinema was developed by [team members' names] for the Mobile Programming course.
+
+---
+## 13. System Diagram
+
+[![Architecture diagram of supra423/cinema-booking-registration-form-mob-prog-act](https://gitdiagram.com/supra423/cinema-booking-registration-form-mob-prog-act/diagram.png)](https://gitdiagram.com/supra423/cinema-booking-registration-form-mob-prog-act?utm_source=readme&utm_medium=picture)
+
+This is an Expo Router cinema-booking app. Its customer-facing flow presents movies, opens movie details, supports ticket selection and payment, and includes login, registration, and profile screens. Administrators manage the movie catalogue and screening schedules; cinema and showtime data are modeled separately from movies. The excerpts show the home-to-catalogue data path and several admin-to-storage calls. Other screen-to-screen navigation and unsampled implementations are represented only where the tree supports a distinct capability; their wiring is not assumed.
