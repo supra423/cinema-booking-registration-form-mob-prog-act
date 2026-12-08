@@ -1,3 +1,4 @@
+import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Movie, movies as defaultMovies } from '../models/movie';
 import { supabase } from '../lib/supabase';
@@ -5,16 +6,91 @@ import { supabase } from '../lib/supabase';
 const MOVIES_KEY = '@movies_list';
 const DELETED_MOVIES_KEY = '@deleted_movie_ids';
 
+// Name of the PUBLIC Supabase Storage bucket that holds poster images.
+// Change this if your bucket is called something else.
+const POSTERS_BUCKET = 'posters';
+
+// ---------------------------------------------------------------------------
+// Poster helpers
+// ---------------------------------------------------------------------------
+
+function extractUriString(raw) {
+  if (!raw) return '';
+  if (typeof raw === 'string') return raw.trim();
+  if (typeof raw === 'object' && typeof raw.uri === 'string') return raw.uri.trim();
+  return '';
+}
+
+function isRemoteHttpUrl(uri) {
+  return typeof uri === 'string' && /^https?:\/\//i.test(uri.trim());
+}
+
+// Pictures picked from the phone gallery live at file:// or content:// paths.
+// Those paths exist ONLY on that one phone (and inside that one app).
+function isLocalFileUri(uri) {
+  return typeof uri === 'string' && /^(file|content|ph|assets-library):\/\//i.test(uri.trim());
+}
+
+function guessExtensionAndMime(uri) {
+  const clean = String(uri || '').split('?')[0].toLowerCase();
+  if (clean.endsWith('.png')) return { ext: 'png', mime: 'image/png' };
+  if (clean.endsWith('.webp')) return { ext: 'webp', mime: 'image/webp' };
+  return { ext: 'jpg', mime: 'image/jpeg' };
+}
+
+// Remember uploads/alerts for this app session so the same picture is not
+// uploaded (or complained about) again on every save.
+const uploadedPosterCache = new Map();
+const alertedPosterFailures = new Set();
+
+async function uploadPosterInternal(movieId, localUri) {
+  if (!supabase) return { url: null, error: 'Supabase is not configured in this build.' };
+
+  try {
+    const response = await fetch(localUri);
+    const arrayBuffer = await response.arrayBuffer();
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+      return { url: null, error: 'The picked image file could not be read (it may have been cleared from the cache). Pick it again.' };
+    }
+
+    const { ext, mime } = guessExtensionAndMime(localUri);
+    const safeId = String(movieId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filePath = `movies/${safeId}.${ext}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from(POSTERS_BUCKET)
+      .upload(filePath, arrayBuffer, { contentType: mime, upsert: true });
+
+    if (uploadError) {
+      return { url: null, error: uploadError.message || 'Storage upload failed.' };
+    }
+
+    const { data } = supabase.storage.from(POSTERS_BUCKET).getPublicUrl(filePath);
+    if (!data?.publicUrl) return { url: null, error: 'Could not get a public URL for the poster.' };
+
+    // ?v= makes phones fetch the new picture when a poster is replaced.
+    return { url: `${data.publicUrl}?v=${Date.now()}`, error: null };
+  } catch (err) {
+    return { url: null, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Uploads a gallery image (file:// or content://) to Supabase Storage and
+ * returns its public https:// URL, or null on failure.
+ */
+export async function uploadMoviePosterToStorage(movieId, localUri) {
+  const uri = extractUriString(localUri);
+  if (!uri || !isLocalFileUri(uri)) return null;
+  const { url } = await uploadPosterInternal(movieId, uri);
+  return url;
+}
+
+// Only real https URLs may go into the shared cloud column.
+// Device-local paths (file://...) are useless to every other phone.
 function toRemotePosterUri(poster) {
-  if (poster && typeof poster === 'object' && typeof poster.uri === 'string') {
-    const uri = poster.uri.trim();
-    if (uri && !uri.startsWith('data:image')) return uri;
-  }
-  if (typeof poster === 'string') {
-    const uri = poster.trim();
-    if (uri && !uri.startsWith('data:image')) return uri;
-  }
-  return null;
+  const uri = extractUriString(poster);
+  return isRemoteHttpUrl(uri) ? uri : null;
 }
 
 function toIsoSchedule(value) {
@@ -27,23 +103,14 @@ function toIsoSchedule(value) {
 }
 
 function sanitizePoster(rawPoster) {
-  if (typeof rawPoster === 'number') {
-    return rawPoster;
-  }
+  // A number is the id of the bundled dummy-img.png. That id is NOT stable
+  // between builds, so it must never be written to AsyncStorage. Returning
+  // undefined makes the Movie constructor use the dummy image at runtime.
+  if (typeof rawPoster === 'number') return undefined;
 
-  if (rawPoster && typeof rawPoster === 'object' && typeof rawPoster.uri === 'string') {
-    const uri = rawPoster.uri.trim();
-    if (!uri || uri.startsWith('data:image')) return undefined;
-    return { uri };
-  }
-
-  if (typeof rawPoster === 'string') {
-    const trimmed = rawPoster.trim();
-    if (!trimmed || trimmed.startsWith('data:image')) return undefined;
-    return { uri: trimmed };
-  }
-
-  return undefined;
+  const uri = extractUriString(rawPoster);
+  if (!uri || uri.startsWith('data:image')) return undefined;
+  return { uri };
 }
 
 function buildApiData(item) {
@@ -96,12 +163,17 @@ function serializeMovieForDb(movie, isDeleted = false) {
 }
 
 function rowToMovie(row, fallbackMovie) {
+  // Only trust a real https URL from the cloud. A file:// path saved there by an
+  // older version of the app cannot exist on this phone, so ignore it and keep
+  // whatever poster this device already has.
+  const remoteUri = isRemoteHttpUrl(row.poster_uri) ? row.poster_uri.trim() : null;
+
   return normalizeMovie({
     movieId: row.movie_id,
     title: row.title,
     ticketPrice: row.ticket_price,
     showSchedule: row.show_schedule,
-    poster: row.poster_uri ? { uri: row.poster_uri } : fallbackMovie?.poster,
+    poster: remoteUri ? { uri: remoteUri } : fallbackMovie?.poster,
     runtime: row.runtime,
     releaseDate: row.release_date,
     category: row.category,
@@ -223,13 +295,46 @@ export async function removeDeletedMovieId(movieId) {
   }
 }
 
-export async function saveMovies(movieList, { syncRemote = true } = {}) {
+export async function saveMovies(
+  movieList,
+  { syncRemote = true, uploadLocalPosters = true } = {}
+) {
   const deletedIds = await loadDeletedMovieIds();
   const list = Array.isArray(movieList)
     ? movieList.filter((m) => !deletedIds.has(String(m?.movieId)))
     : [];
 
-  const serialized = list.map((movie) => {
+  // 1) Gallery pictures -> upload to Supabase Storage, keep the public URL.
+  const preparedList = [];
+  for (const movie of list) {
+    let poster = sanitizePoster(movie.poster);
+    const currentUri = extractUriString(poster);
+
+    if (uploadLocalPosters && supabase && isLocalFileUri(currentUri)) {
+      const cacheKey = `${movie.movieId}|${currentUri}`;
+      let uploadedUrl = uploadedPosterCache.get(cacheKey) || null;
+
+      if (!uploadedUrl) {
+        const result = await uploadPosterInternal(movie.movieId, currentUri);
+        uploadedUrl = result.url;
+        if (uploadedUrl) {
+          uploadedPosterCache.set(cacheKey, uploadedUrl);
+        } else if (!alertedPosterFailures.has(cacheKey)) {
+          alertedPosterFailures.add(cacheKey);
+          Alert.alert(
+            'Poster not uploaded',
+            `The poster for "${movie.title ?? 'this movie'}" is only on this phone, so other phones will not see it.\n\nReason: ${result.error}`
+          );
+        }
+      }
+
+      if (uploadedUrl) poster = { uri: uploadedUrl };
+    }
+
+    preparedList.push({ ...movie, poster });
+  }
+
+  const serialized = preparedList.map((movie) => {
     const apiData = buildApiData(movie);
 
     return {
@@ -252,12 +357,25 @@ export async function saveMovies(movieList, { syncRemote = true } = {}) {
 
   await AsyncStorage.setItem(MOVIES_KEY, JSON.stringify(serialized));
 
+  // 2) Push to the cloud table.
   if (syncRemote && supabase && serialized.length > 0) {
     const rows = serialized.map((m) => serializeMovieForDb(m, false));
-    const { error } = await supabase
-      .from('movies')
-      .upsert(rows, { onConflict: 'movie_id' });
-    if (error) console.warn('Supabase save sync failed:', error.message);
+
+    // A row with no usable https poster must NOT send poster_uri at all.
+    // Sending null would erase the poster URL already stored in Supabase
+    // (for example when a phone saved before it had finished downloading them).
+    const withPoster = rows.filter((r) => r.poster_uri);
+    const withoutPoster = rows
+      .filter((r) => !r.poster_uri)
+      .map(({ poster_uri, ...rest }) => rest);
+
+    for (const batch of [withPoster, withoutPoster]) {
+      if (batch.length === 0) continue;
+      const { error } = await supabase
+        .from('movies')
+        .upsert(batch, { onConflict: 'movie_id' });
+      if (error) console.warn('Supabase save sync failed:', error.message);
+    }
   }
 }
 
@@ -284,7 +402,7 @@ export async function syncMoviesFromSupabase(localMovies = []) {
 
   if (data.length === 0) {
     const initial = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
-    await saveMovies(initial, { syncRemote: true });
+    await saveMovies(initial, { syncRemote: true, uploadLocalPosters: false });
     return initial;
   }
 
@@ -292,7 +410,7 @@ export async function syncMoviesFromSupabase(localMovies = []) {
     .filter((row) => !row.is_deleted && !deletedIds.has(String(row.movie_id)))
     .map((row) => rowToMovie(row, fallbackById.get(String(row.movie_id))));
 
-  await saveMovies(remoteActiveMovies, { syncRemote: false });
+  await saveMovies(remoteActiveMovies, { syncRemote: false, uploadLocalPosters: false });
   return remoteActiveMovies;
 }
 
@@ -307,7 +425,7 @@ export async function loadMovies() {
 
     if (!stored) {
       localList = defaultMovies.filter((m) => !deletedIds.has(String(m.movieId)));
-      await saveMovies(localList, { syncRemote: false });
+      await saveMovies(localList, { syncRemote: false, uploadLocalPosters: false });
     } else {
       const parsed = JSON.parse(stored);
       localList = Array.isArray(parsed)
