@@ -6,61 +6,20 @@ import {
   TextInput,
   Alert,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, useLocalSearchParams } from 'expo-router';
 import { AdminScreenStyles, LoginScreenStyles } from '../src/Styles';
 import { MoveLeft, Eye, EyeOff } from 'lucide-react-native';
-
-const ADMIN_ACCOUNT_KEY = '@admin_account';
-
-const DEFAULT_ADMIN_ACCOUNT = {
-  name: 'admin',
-  username: 'admin',
-  email: 'admin',
-  age: 21,
-  password: 'admin123',
-  confirmPassword: 'admin123',
-  favoriteMovieCategory: 'Comedy',
-  role: 'admin',
-};
-
-function parseStoredJson(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-async function getOrSeedAdminAccount() {
-  try {
-    const raw = await AsyncStorage.getItem(ADMIN_ACCOUNT_KEY);
-    const parsed = parseStoredJson(raw);
-    if (parsed && parsed.password) {
-      return {
-        ...DEFAULT_ADMIN_ACCOUNT,
-        ...parsed,
-        username: parsed.username || parsed.name || DEFAULT_ADMIN_ACCOUNT.username,
-        name: parsed.name || parsed.username || DEFAULT_ADMIN_ACCOUNT.name,
-        role: 'admin',
-      };
-    }
-    await AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(DEFAULT_ADMIN_ACCOUNT));
-    return DEFAULT_ADMIN_ACCOUNT;
-  } catch {
-    return DEFAULT_ADMIN_ACCOUNT;
-  }
-}
+import { signInWithSupabase } from '../src/services/userAuthService';
 
 export default function AdminLoginScreen() {
   const params = useLocalSearchParams();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [hidePassword, setHidePassword] = useState(true);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   const handleAdminLogin = async () => {
+    if (isLoggingIn) return;
     const trimmedInput = username.trim();
 
     if (!trimmedInput || !password) {
@@ -68,56 +27,52 @@ export default function AdminLoginScreen() {
       return;
     }
 
-    const targetPath = params?.movieId ? '/ViewMovie' : '/(admin)';
-    const adminAccount = await getOrSeedAdminAccount();
-    const normalizedInput = trimmedInput.toLowerCase();
+    setIsLoggingIn(true);
+    try {
+      const result = await signInWithSupabase({
+        identifier: trimmedInput,
+        password,
+        requiredRole: 'admin',
+      });
 
-    const storedUsername = String(adminAccount.username ?? adminAccount.name ?? '')
-      .trim()
-      .toLowerCase();
-    const storedName = String(adminAccount.name ?? '').trim().toLowerCase();
-    const storedEmail = String(adminAccount.email ?? '').trim().toLowerCase();
-
-    const matchesIdentifier =
-      normalizedInput === storedUsername ||
-      normalizedInput === storedName ||
-      (storedEmail && normalizedInput === storedEmail);
-
-    if (matchesIdentifier && password === adminAccount.password) {
-      const activeAdminSession = {
-        ...adminAccount,
-        role: 'admin',
-      };
-
-      try {
-        await AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(activeAdminSession));
-        await AsyncStorage.setItem('@active_user', JSON.stringify(activeAdminSession));
-        Alert.alert('Success', `Welcome back, ${activeAdminSession.name}!`, [
-          {
-            text: 'OK',
-            onPress: () => {
-              router.replace({
-                pathname: targetPath,
-                params: {
-                  movieId: params?.movieId ?? '',
-                  user: JSON.stringify(activeAdminSession),
-                },
-              });
-            },
-          },
-        ]);
-      } catch (error) {
-        Alert.alert('Error', 'Failed to save admin login data.');
+      if (!result.ok) {
+        setIsLoggingIn(false);
+        Alert.alert('Login Failed', result.message);
+        return;
       }
-    } else {
-      Alert.alert('Login Failed', 'Invalid admin credentials.');
+
+      const activeAdminSession = result.user;
+      const targetPath = params?.movieId ? '/ViewMovie' : '/(admin)';
+
+      Alert.alert('Success', `Welcome back, ${activeAdminSession.name}!`, [
+        {
+          text: 'OK',
+          onPress: () => {
+            setIsLoggingIn(false);
+            router.replace({
+              pathname: targetPath,
+              params: {
+                movieId: params?.movieId ?? '',
+                user: JSON.stringify(activeAdminSession),
+              },
+            });
+          },
+        },
+      ]);
+    } catch (error) {
+      console.log('Admin login error:', error);
+      setIsLoggingIn(false);
+      Alert.alert(
+        'Error',
+        error?.message || 'Failed to verify admin login with Supabase.'
+      );
     }
   };
 
   const handleAdminForgotPassword = () => {
     Alert.alert(
       'Admin Password Recovery',
-      'Admin credentials are stored dynamically in local app storage and can be updated from the Admin Profile settings.'
+      'Admin credentials are stored in Supabase (public.users with role = "admin") and can be updated from Supabase or Admin Profile settings.'
     );
   };
 
@@ -178,9 +133,9 @@ export default function AdminLoginScreen() {
           }}
         >
           {hidePassword ? (
-            <Eye size={22} color="#111111" />
-          ) : (
             <EyeOff size={22} color="#111111" />
+          ) : (
+            <Eye size={22} color="#111111" />
           )}
         </TouchableOpacity>
       </View>
@@ -202,10 +157,13 @@ export default function AdminLoginScreen() {
 
       <TouchableOpacity
         onPress={handleAdminLogin}
+        disabled={isLoggingIn}
         style={LoginScreenStyles.button_design}
         activeOpacity={0.8}
       >
-        <Text style={LoginScreenStyles.buttonText}>Login as Admin</Text>
+        <Text style={LoginScreenStyles.buttonText}>
+          {isLoggingIn ? 'Logging in...' : 'Login as Admin'}
+        </Text>
       </TouchableOpacity>
 
       <TouchableOpacity

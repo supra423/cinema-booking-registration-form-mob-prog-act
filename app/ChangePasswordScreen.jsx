@@ -5,31 +5,34 @@ import { router } from 'expo-router';
 import { Eye, EyeOff } from 'lucide-react-native';
 import Button from '../src/components/Button';
 import { LoginScreenStyles } from '../src/Styles';
+import {
+  ACTIVE_USER_KEY,
+  safeParseJson,
+  changeUserPassword,
+} from '../src/services/userAuthService';
 
 export default function ChangePasswordScreen() {
   const [user, setUser] = useState(null);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   const [hideCurrentPassword, setHideCurrentPassword] = useState(true);
   const [hideNewPassword, setHideNewPassword] = useState(true);
   const [hideConfirmPassword, setHideConfirmPassword] = useState(true);
 
   useEffect(() => {
-    AsyncStorage.getItem('@active_user').then((storedUser) => {
-      setUser(storedUser ? JSON.parse(storedUser) : null);
+    AsyncStorage.getItem(ACTIVE_USER_KEY).then((storedUser) => {
+      setUser(safeParseJson(storedUser, null));
     });
   }, []);
 
   const handleChangePassword = async () => {
+    if (isSaving) return;
+
     if (!user || !currentPassword || !newPassword || !confirmPassword) {
       Alert.alert('Error', 'Please complete all fields.');
-      return;
-    }
-
-    if (user.password !== currentPassword) {
-      Alert.alert('Error', 'Current password is incorrect.');
       return;
     }
 
@@ -43,19 +46,32 @@ export default function ChangePasswordScreen() {
       return;
     }
 
-    const updatedUser = { ...user, password: newPassword, confirmPassword: newPassword };
-    const storedUsers = await AsyncStorage.getItem('@users_list');
-    const users = storedUsers ? JSON.parse(storedUsers) : [];
-    const updatedUsers = users.map((item) =>
-      item.email === user.email ? updatedUser : item
-    );
+    setIsSaving(true);
+    try {
+      const result = await changeUserPassword({
+        currentUser: user,
+        currentPassword,
+        newPassword,
+      });
 
-    await AsyncStorage.setItem('@active_user', JSON.stringify(updatedUser));
-    await AsyncStorage.setItem('@users_list', JSON.stringify(updatedUsers));
+      setIsSaving(false);
 
-    Alert.alert('Success', 'Password changed successfully.', [
-      { text: 'OK', onPress: () => router.replace('/(tabs)/profile') },
-    ]);
+      if (!result.ok) {
+        Alert.alert('Error', result.message);
+        return;
+      }
+
+      const destination =
+        result.user?.role === 'admin' ? '/(admin)/adminProfile' : '/(tabs)/profile';
+
+      Alert.alert('Success', 'Password changed successfully.', [
+        { text: 'OK', onPress: () => router.replace(destination) },
+      ]);
+    } catch (error) {
+      console.log('Change password error:', error);
+      setIsSaving(false);
+      Alert.alert('Error', error?.message || 'Could not update password in Supabase.');
+    }
   };
 
   return (
@@ -174,7 +190,11 @@ export default function ChangePasswordScreen() {
           </TouchableOpacity>
         </View>
 
-        <Button title="Save Password" onPress={handleChangePassword} />
+        <Button
+          title={isSaving ? 'Saving...' : 'Save Password'}
+          onPress={handleChangePassword}
+          disabled={isSaving}
+        />
         <Button title="Cancel" onPress={() => router.back()} />
       </View>
     </ScrollView>

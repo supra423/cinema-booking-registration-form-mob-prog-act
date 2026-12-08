@@ -1,10 +1,51 @@
-import React, { useCallback, useState } from "react";
-import { Alert, ScrollView, Text, View, ActivityIndicator, Image, Pressable } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useFocusEffect, router } from "expo-router";
-import { TabScreenStyles } from "../../src/Styles";
-import Button from "../../src/components/Button";
+import React, { useCallback, useState } from 'react';
+import {
+  Alert,
+  ScrollView,
+  Text,
+  View,
+  ActivityIndicator,
+  Image,
+  Pressable,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect, router } from 'expo-router';
+import { TabScreenStyles } from '../../src/Styles';
+import Button from '../../src/components/Button';
+import * as userAuthService from '../../src/services/userAuthService';
+
+const ACTIVE_USER_KEY = '@active_user';
+const SELECTED_CINEMA_KEY = '@selected_cinema';
+const BOOKINGS_KEY = '@bookings';
+const USERS_LIST_KEY = '@users_list';
+
+function parseJsonSafe(raw, fallback = null) {
+  if (typeof userAuthService?.safeParseJson === 'function') {
+    return userAuthService.safeParseJson(raw, fallback);
+  }
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function getAgeSafe(birthdate, fallbackAge) {
+  if (typeof userAuthService?.calculateAgeFromBirthdate === 'function') {
+    const computed = userAuthService.calculateAgeFromBirthdate(birthdate);
+    if (computed !== null && computed !== undefined) return computed;
+  }
+  if (!birthdate) return fallbackAge;
+  const parsed = new Date(birthdate);
+  if (Number.isNaN(parsed.getTime())) return fallbackAge;
+  const today = new Date();
+  let age = today.getFullYear() - parsed.getFullYear();
+  const m = today.getMonth() - parsed.getMonth();
+  if (m < 0 || (m === 0 && today.getDate() < parsed.getDate())) age--;
+  return age;
+}
 
 function belongsToUser(booking, targetUser) {
   if (!booking || !targetUser) return false;
@@ -13,8 +54,8 @@ function belongsToUser(booking, targetUser) {
     return String(booking.userId) === String(targetUser.userId);
   }
 
-  const bookingEmail = String(booking.userEmail ?? "").trim().toLowerCase();
-  const targetEmail = String(targetUser.email ?? "").trim().toLowerCase();
+  const bookingEmail = String(booking.userEmail ?? '').trim().toLowerCase();
+  const targetEmail = String(targetUser.email ?? '').trim().toLowerCase();
   return Boolean(targetEmail) && bookingEmail === targetEmail;
 }
 
@@ -29,14 +70,15 @@ export default function Profile() {
     useCallback(() => {
       const loadUser = async () => {
         try {
-          const userData = await AsyncStorage.getItem("@active_user");
-          const cinemaData = await AsyncStorage.getItem("@selected_cinema");
-          const bookings = await AsyncStorage.getItem("@bookings");
-          const storedBookings = bookings ? JSON.parse(bookings) : [];
-          const parsedUser = userData ? JSON.parse(userData) : null;
+          const userData = await AsyncStorage.getItem(ACTIVE_USER_KEY);
+          const cinemaData = await AsyncStorage.getItem(SELECTED_CINEMA_KEY);
+          const bookings = await AsyncStorage.getItem(BOOKINGS_KEY);
+          const parsedBookings = parseJsonSafe(bookings, []);
+          const storedBookings = Array.isArray(parsedBookings) ? parsedBookings : [];
+          const parsedUser = parseJsonSafe(userData, null);
 
           setUser(parsedUser);
-          setSelectedCinema(cinemaData ? JSON.parse(cinemaData) : null);
+          setSelectedCinema(parseJsonSafe(cinemaData, null));
 
           const userBookings = parsedUser
             ? storedBookings.filter((booking) => belongsToUser(booking, parsedUser))
@@ -44,7 +86,7 @@ export default function Profile() {
           setBookingCount(userBookings.length);
           setRecentBookings(userBookings.slice(0, 3));
         } catch (error) {
-          console.error("Error fetching user data:", error);
+          console.error('Error fetching user data:', error);
         } finally {
           setLoading(false);
         }
@@ -71,78 +113,110 @@ export default function Profile() {
           <Text style={TabScreenStyles.titleText}>
             No user is currently logged in.
           </Text>
-          <Button title="Log In" onPress={() => router.push("/LoginScreen")} />
-          <Button title="Sign Up" onPress={() => router.push("/RegisterScreen")} />
+          <Button title="Log In" onPress={() => router.push('/LoginScreen')} />
+          <Button title="Sign Up" onPress={() => router.push('/RegisterScreen')} />
         </View>
       </SafeAreaView>
     );
   }
 
+  const displayAge = getAgeSafe(user.birthdate, user.age);
+  const avatarUri = user.profileImage || user.profilePic || user.avatar_url;
+
   const confirmLogout = () => {
-  Alert.alert("Log out", "Are you sure you want to log out?", [
-    { text: "Cancel", style: "cancel" },
-    {
-      text: "Log Out",
-      style: "destructive",
-      onPress: async () => {
-        await AsyncStorage.removeItem("@active_user");
-        setUser(null);
-        router.replace("/LoginScreen");
-      },
-    },
-  ]);
-};
-
-  const deleteAccount = () => {
-    Alert.alert("Delete account", "This permanently removes your local account data.", [
-      { text: "Cancel", style: "cancel" },
+    Alert.alert('Log out', 'Are you sure you want to log out?', [
+      { text: 'Cancel', style: 'cancel' },
       {
-        text: "Delete",
-        style: "destructive",
+        text: 'Log Out',
+        style: 'destructive',
         onPress: async () => {
-          const targetEmail = String(user.email ?? "").trim().toLowerCase();
-
-          const storedUsers = await AsyncStorage.getItem("@users_list");
-          const users = storedUsers ? JSON.parse(storedUsers) : [];
-          const remainingUsers = users.filter((item) => {
-            const itemEmail = String(item?.email ?? "").trim().toLowerCase();
-            if (user.userId && item?.userId) {
-              return String(item.userId) !== String(user.userId);
-            }
-            return itemEmail !== targetEmail;
-          });
-
-          const storedBookings = await AsyncStorage.getItem("@bookings");
-          const bookings = storedBookings ? JSON.parse(storedBookings) : [];
-          const remainingBookings = Array.isArray(bookings)
-            ? bookings.filter((booking) => !belongsToUser(booking, user))
-            : [];
-
-          await AsyncStorage.setItem("@users_list", JSON.stringify(remainingUsers));
-          await AsyncStorage.setItem("@bookings", JSON.stringify(remainingBookings));
-          await AsyncStorage.removeItem("@active_user");
+          await AsyncStorage.removeItem(ACTIVE_USER_KEY);
           setUser(null);
-          router.replace("/RegisterScreen");
+          router.replace('/LoginScreen');
         },
       },
     ]);
+  };
+
+  const deleteAccount = () => {
+    Alert.alert(
+      'Delete account',
+      'This permanently removes your account from local app storage.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              if (typeof userAuthService?.deleteUserAccount === 'function') {
+                await userAuthService.deleteUserAccount(user);
+              } else {
+                const targetEmail = String(user.email ?? '').trim().toLowerCase();
+                const users = parseJsonSafe(
+                  await AsyncStorage.getItem(USERS_LIST_KEY),
+                  []
+                );
+                const remainingUsers = Array.isArray(users)
+                  ? users.filter((item) => {
+                      if (user.userId && item?.userId) {
+                        return String(item.userId) !== String(user.userId);
+                      }
+                      return (
+                        String(item?.email ?? '').trim().toLowerCase() !== targetEmail
+                      );
+                    })
+                  : [];
+
+                const bookings = parseJsonSafe(
+                  await AsyncStorage.getItem(BOOKINGS_KEY),
+                  []
+                );
+                const remainingBookings = Array.isArray(bookings)
+                  ? bookings.filter((booking) => !belongsToUser(booking, user))
+                  : [];
+
+                await AsyncStorage.setItem(
+                  USERS_LIST_KEY,
+                  JSON.stringify(remainingUsers)
+                );
+                await AsyncStorage.setItem(
+                  BOOKINGS_KEY,
+                  JSON.stringify(remainingBookings)
+                );
+                await AsyncStorage.removeItem(ACTIVE_USER_KEY);
+              }
+              setUser(null);
+              router.replace('/RegisterScreen');
+            } catch (error) {
+              console.log('Delete account error:', error);
+              Alert.alert('Error', error?.message || 'Failed to delete account.');
+            }
+          },
+        },
+      ]
+    );
   };
 
   return (
     <SafeAreaView style={TabScreenStyles.container}>
       <ScrollView contentContainerStyle={profileStyles.content}>
         <View style={profileStyles.header}>
-          <Image
-            source={
-              user.profileImage
-                ? { uri: user.profileImage }
-                : require("../../assets/def-pfp.jpg")
-            }
-            style={profileStyles.avatar}
-          />
+        <Image
+          key={avatarUri || 'default'}
+          source={
+            avatarUri ? { uri: avatarUri } : require('../../assets/def-pfp.jpg')
+          }
+          style={profileStyles.avatar}
+          onError={(e) => {
+          console.warn('Profile avatar failed to load:', avatarUri, e?.nativeEvent?.error);
+        }}
+        />
           <Text style={profileStyles.title}>My Profile</Text>
           <Text style={profileStyles.email}>{user.email}</Text>
-          <Text style={profileStyles.role}>{user.role === "admin" ? "ADMIN" : "MEMBER"}</Text>
+          <Text style={profileStyles.role}>
+            {user.role === 'admin' ? 'ADMIN' : 'MEMBER'}
+          </Text>
         </View>
 
         <View style={profileStyles.statsRow}>
@@ -152,13 +226,15 @@ export default function Profile() {
           </View>
         </View>
 
-        {user.role === "admin" && (
+        {user.role === 'admin' && (
           <View style={profileStyles.section}>
             <Text style={profileStyles.sectionTitle}>Admin tools</Text>
-            <Text style={profileStyles.value}>Manage the movies in the catalogue.</Text>
+            <Text style={profileStyles.value}>
+              Manage the movies in the catalogue.
+            </Text>
             <Pressable
               style={profileStyles.secondaryButton}
-              onPress={() => router.push("/AdminMovieManagementScreen")}
+              onPress={() => router.push('/AdminMovieManagementScreen')}
             >
               <Text style={profileStyles.secondaryButtonText}>Manage Movies</Text>
             </Pressable>
@@ -170,7 +246,9 @@ export default function Profile() {
           <Text style={profileStyles.label}>Name</Text>
           <Text style={profileStyles.value}>{user.name}</Text>
           <Text style={profileStyles.label}>Age</Text>
-          <Text style={profileStyles.value}>{user.age}</Text>
+          <Text style={profileStyles.value}>{displayAge}</Text>
+          <Text style={profileStyles.label}>Birthday</Text>
+          <Text style={profileStyles.value}>{user.birthdate}</Text>
           <Text style={profileStyles.label}>Favorite Movie Category</Text>
           <Text style={profileStyles.value}>{user.favoriteMovieCategory}</Text>
         </View>
@@ -178,50 +256,56 @@ export default function Profile() {
         <View style={profileStyles.section}>
           <Text style={profileStyles.sectionTitle}>Cinema preference</Text>
           <Text style={profileStyles.value}>
-            {selectedCinema ? selectedCinema.name : "No cinema selected"}
+            {selectedCinema ? selectedCinema.name : 'No cinema selected'}
           </Text>
-          <Pressable style={profileStyles.secondaryButton} onPress={() => router.push("/(tabs)/cinemas")}>
+          <Pressable
+            style={profileStyles.secondaryButton}
+            onPress={() => router.push('/(tabs)/cinemas')}
+          >
             <Text style={profileStyles.secondaryButtonText}>Choose Cinema</Text>
           </Pressable>
         </View>
 
         <View style={profileStyles.section}>
           <Text style={profileStyles.sectionTitle}>Recent bookings</Text>
-          {recentBookings.length > 0 ? recentBookings.map((booking) => (
-            <View key={booking.bookingId} style={profileStyles.activityRow}>
-              <Text style={profileStyles.value}>{booking.movieTitle}</Text>
-              <Text style={profileStyles.activityMeta}>
-                {booking.quantity} ticket(s) | ₱{booking.total}
-              </Text>
-              <Text style={profileStyles.activityMeta}>
-                Payment: {booking.paymentMethod === "in_person"
-                  ? "In person payment (pending...)"
-                  : booking.paymentMethod === "cashless"
-                    ? "Cashless"
-                    : "undefined"}
-              </Text>
-              {!["in_person", "cashless"].includes(booking.paymentMethod) && (
-                <Pressable
-                  style={profileStyles.secondaryButton}
-                  onPress={() =>
-                    router.push({
-                      pathname: "/PaymentScreen",
-                      params: { bookingId: String(booking.bookingId) },
-                    })
-                  }
-                >
-                  <Text style={profileStyles.secondaryButtonText}>
-                    Choose Payment Method
-                  </Text>
-                </Pressable>
-              )}
-              {booking.seats?.length > 0 && (
+          {recentBookings.length > 0 ? (
+            recentBookings.map((booking) => (
+              <View key={booking.bookingId} style={profileStyles.activityRow}>
+                <Text style={profileStyles.value}>{booking.movieTitle}</Text>
                 <Text style={profileStyles.activityMeta}>
-                  Seats: {booking.seats.join(', ')}
+                  {booking.quantity} ticket(s) | ₱{booking.total}
                 </Text>
-              )}
-            </View>
-          )) : (
+                <Text style={profileStyles.activityMeta}>
+                  Payment:{' '}
+                  {booking.paymentMethod === 'in_person'
+                    ? 'In person payment (pending...)'
+                    : booking.paymentMethod === 'cashless'
+                      ? 'Cashless'
+                      : 'undefined'}
+                </Text>
+                {!['in_person', 'cashless'].includes(booking.paymentMethod) && (
+                  <Pressable
+                    style={profileStyles.secondaryButton}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/PaymentScreen',
+                        params: { bookingId: String(booking.bookingId) },
+                      })
+                    }
+                  >
+                    <Text style={profileStyles.secondaryButtonText}>
+                      Choose Payment Method
+                    </Text>
+                  </Pressable>
+                )}
+                {booking.seats?.length > 0 && (
+                  <Text style={profileStyles.activityMeta}>
+                    Seats: {booking.seats.join(', ')}
+                  </Text>
+                )}
+              </View>
+            ))
+          ) : (
             <Text style={profileStyles.value}>No bookings yet</Text>
           )}
         </View>
@@ -230,12 +314,12 @@ export default function Profile() {
           <Button
             style={profileStyles.actionButton}
             title="Update Profile"
-            onPress={() => router.push("/UpdateProfileScreen")}
+            onPress={() => router.push('/UpdateProfileScreen')}
           />
           <Button
             style={profileStyles.actionButton}
             title="Change Password"
-            onPress={() => router.push("/ChangePasswordScreen")}
+            onPress={() => router.push('/ChangePasswordScreen')}
           />
           <Button
             style={profileStyles.actionButton}
@@ -253,44 +337,69 @@ export default function Profile() {
 
 const profileStyles = {
   content: { padding: 20, paddingBottom: 140 },
-  header: { alignItems: "center", marginBottom: 24 },
+  header: { alignItems: 'center', marginBottom: 24 },
   avatar: { width: 120, height: 120, borderRadius: 60, marginBottom: 14 },
-  title: { color: "#FFFFFF", fontSize: 28, fontWeight: "bold" },
-  email: { color: "#AAAAAA", fontSize: 14, marginTop: 6 },
-  role: { color: "#38BDF8", fontSize: 12, fontWeight: "bold", marginTop: 8 },
-  statsRow: { flexDirection: "row", gap: 12, marginBottom: 20 },
-  stat: { flex: 1, backgroundColor: "#1A1A1A", padding: 16, alignItems: "center", borderRadius: 6 },
-  statValue: { color: "#FFFFFF", fontSize: 24, fontWeight: "bold" },
-  statLabel: { color: "#AAAAAA", fontSize: 12, marginTop: 4 },
-  section: { backgroundColor: "#1A1A1A", padding: 16, borderRadius: 6, marginBottom: 16 },
-  sectionTitle: { color: "#FFFFFF", fontSize: 18, fontWeight: "bold", marginBottom: 6 },
+  title: { color: '#FFFFFF', fontSize: 28, fontWeight: 'bold' },
+  email: { color: '#AAAAAA', fontSize: 14, marginTop: 6 },
+  role: { color: '#38BDF8', fontSize: 12, fontWeight: 'bold', marginTop: 8 },
+  statsRow: { flexDirection: 'row', gap: 12, marginBottom: 20 },
+  stat: {
+    flex: 1,
+    backgroundColor: '#1A1A1A',
+    padding: 16,
+    alignItems: 'center',
+    borderRadius: 6,
+  },
+  statValue: { color: '#FFFFFF', fontSize: 24, fontWeight: 'bold' },
+  statLabel: { color: '#AAAAAA', fontSize: 12, marginTop: 4 },
+  section: {
+    backgroundColor: '#1A1A1A',
+    padding: 16,
+    borderRadius: 6,
+    marginBottom: 16,
+  },
+  sectionTitle: {
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: 'bold',
+    marginBottom: 6,
+  },
   label: {
-    color: "#D62828",
+    color: '#D62828',
     fontSize: 14,
-    fontWeight: "bold",
+    fontWeight: 'bold',
     marginTop: 16,
   },
   value: {
-    color: "#FFFFFF",
+    color: '#FFFFFF',
     fontSize: 18,
     marginTop: 4,
   },
-  secondaryButton: { backgroundColor: "#333333", padding: 12, alignItems: "center", marginTop: 14 },
-  secondaryButtonText: { color: "#FFFFFF", fontWeight: "bold" },
-  activityRow: { borderTopWidth: 1, borderTopColor: "#333333", paddingVertical: 10 },
-  activityMeta: { color: "#AAAAAA", fontSize: 13, marginTop: 4 },
+  secondaryButton: {
+    backgroundColor: '#333333',
+    padding: 12,
+    alignItems: 'center',
+    marginTop: 14,
+  },
+  secondaryButtonText: { color: '#FFFFFF', fontWeight: 'bold' },
+  activityRow: {
+    borderTopWidth: 1,
+    borderTopColor: '#333333',
+    paddingVertical: 10,
+  },
+  activityMeta: { color: '#AAAAAA', fontSize: 13, marginTop: 4 },
   buttonsContainer: {
-    width: "100%",
-    alignItems: "center",
+    width: '100%',
+    alignItems: 'center',
     gap: 12,
   },
   actionButton: {
-    width: "100%",
-    alignSelf: "stretch",
-    alignItems: "center",
-    justifyContent: "center",
+    width: '100%',
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    justifyContent: 'center',
     marginTop: 0,
   },
-  deleteButton: { alignItems: "center", padding: 14, marginTop: 8 },
-  deleteText: { color: "#F87171", fontWeight: "bold" },
+  deleteButton: { alignItems: 'center', padding: 14, marginTop: 8 },
+  deleteText: { color: '#F87171', fontWeight: 'bold' },
 };
