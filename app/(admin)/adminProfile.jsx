@@ -1,21 +1,18 @@
-import React, { useCallback, useState } from "react";
-import { Alert, ScrollView, Text, View, ActivityIndicator, Image, Pressable } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useFocusEffect, router } from "expo-router";
-import { AdminScreenStyles, TabScreenStyles } from "../../src/Styles";
-import Button from "../../src/components/Button";
-
-const ADMIN_ACCOUNT_KEY = "@admin_account";
-
-function safeParseJson(raw, fallback) {
-  if (!raw || typeof raw !== "string") return fallback;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
+import React, { useCallback, useState } from 'react';
+import { Alert, ScrollView, Text, View, ActivityIndicator, Image, Pressable } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect, router } from 'expo-router';
+import { TabScreenStyles } from '../../src/Styles';
+import Button from '../../src/components/Button';
+import {
+  ADMIN_ACCOUNT_KEY,
+  ACTIVE_USER_KEY,
+  USERS_LIST_KEY,
+  BOOKINGS_KEY,
+  safeParseJson,
+  fetchAllSupabaseUsersCount,
+} from '../../src/services/userAuthService';
 
 export default function AdminProfile() {
   const [adminUser, setAdminUser] = useState(null);
@@ -37,12 +34,12 @@ export default function AdminProfile() {
         try {
           const [rawUser, rawAdminAccount, rawCinema, rawBookings, rawUsers, rawMovies] =
             await Promise.all([
-              AsyncStorage.getItem("@active_user"),
+              AsyncStorage.getItem(ACTIVE_USER_KEY),
               AsyncStorage.getItem(ADMIN_ACCOUNT_KEY),
-              AsyncStorage.getItem("@selected_cinema"),
-              AsyncStorage.getItem("@bookings"),
-              AsyncStorage.getItem("@users_list"),
-              AsyncStorage.getItem("@movies_list"),
+              AsyncStorage.getItem('@selected_cinema'),
+              AsyncStorage.getItem(BOOKINGS_KEY),
+              AsyncStorage.getItem(USERS_LIST_KEY),
+              AsyncStorage.getItem('@movies_list'),
             ]);
 
           if (!active) return;
@@ -50,23 +47,31 @@ export default function AdminProfile() {
           const parsedUser = safeParseJson(rawUser, null);
           const parsedAdminAccount = safeParseJson(rawAdminAccount, null);
           const parsedCinema = safeParseJson(rawCinema, null);
-          const parsedBookings = Array.isArray(safeParseJson(rawBookings, []))
-            ? safeParseJson(rawBookings, [])
-            : [];
-          const parsedUsers = Array.isArray(safeParseJson(rawUsers, []))
-            ? safeParseJson(rawUsers, [])
-            : [];
-          const parsedMovies = Array.isArray(safeParseJson(rawMovies, []))
-            ? safeParseJson(rawMovies, [])
-            : [];
+          const parsedBookingsRaw = safeParseJson(rawBookings, []);
+          const parsedUsersRaw = safeParseJson(rawUsers, []);
+          const parsedMoviesRaw = safeParseJson(rawMovies, []);
+
+          const parsedBookings = Array.isArray(parsedBookingsRaw) ? parsedBookingsRaw : [];
+          const parsedUsers = Array.isArray(parsedUsersRaw) ? parsedUsersRaw : [];
+          const parsedMovies = Array.isArray(parsedMoviesRaw) ? parsedMoviesRaw : [];
 
           const resolvedAdmin =
-            parsedUser?.role === "admin"
-              ? { ...parsedAdminAccount, ...parsedUser, role: "admin" }
+            parsedUser?.role === 'admin'
+              ? { ...parsedAdminAccount, ...parsedUser, role: 'admin' }
               : null;
 
           if (resolvedAdmin) {
             await AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(resolvedAdmin));
+          }
+
+          let liveUsersCount = parsedUsers.length;
+          try {
+            const dbCount = await fetchAllSupabaseUsersCount();
+            if (typeof dbCount === 'number') {
+              liveUsersCount = dbCount;
+            }
+          } catch (countErr) {
+            console.warn('Supabase user count fallback to local cache:', countErr);
           }
 
           const totalRevenue = parsedBookings.reduce(
@@ -81,12 +86,12 @@ export default function AdminProfile() {
           setCounts({
             movies: parsedMovies.length,
             bookings: parsedBookings.length,
-            users: parsedUsers.length,
+            users: liveUsersCount,
             revenue: totalRevenue,
           });
           setRecentBookings(parsedBookings.slice(0, 4));
         } catch (error) {
-          console.error("Error fetching admin profile data:", error);
+          console.error('Error fetching admin profile data:', error);
         } finally {
           if (active) setLoading(false);
         }
@@ -110,7 +115,7 @@ export default function AdminProfile() {
     );
   }
 
-  if (!adminUser || adminUser.role !== "admin") {
+  if (!adminUser || adminUser.role !== 'admin') {
     return (
       <SafeAreaView style={TabScreenStyles.container}>
         <View style={TabScreenStyles.centerContent}>
@@ -119,7 +124,7 @@ export default function AdminProfile() {
           </Text>
           <Button
             title="Go to Admin Login"
-            onPress={() => router.replace("/adminLoginScreen")}
+            onPress={() => router.replace('/adminLoginScreen')}
           />
         </View>
       </SafeAreaView>
@@ -127,14 +132,14 @@ export default function AdminProfile() {
   }
 
   const confirmLogout = () => {
-    Alert.alert("Log out of Admin", "End the current admin session?", [
-      { text: "Cancel", style: "cancel" },
+    Alert.alert('Log out of Admin', 'End the current admin session?', [
+      { text: 'Cancel', style: 'cancel' },
       {
-        text: "Log Out",
-        style: "destructive",
+        text: 'Log Out',
+        style: 'destructive',
         onPress: async () => {
-          await AsyncStorage.removeItem("@active_user");
-          router.replace("/LoginScreen");
+          await AsyncStorage.removeItem(ACTIVE_USER_KEY);
+          router.replace('/LoginScreen');
         },
       },
     ]);
@@ -142,18 +147,18 @@ export default function AdminProfile() {
 
   const resetLocalBookings = () => {
     Alert.alert(
-      "Clear All Local Bookings",
-      "This removes all stored entries under @bookings. Continue?",
+      'Clear All Local Bookings',
+      'This removes all stored entries under @bookings. Continue?',
       [
-        { text: "Cancel", style: "cancel" },
+        { text: 'Cancel', style: 'cancel' },
         {
-          text: "Clear Bookings",
-          style: "destructive",
+          text: 'Clear Bookings',
+          style: 'destructive',
           onPress: async () => {
-            await AsyncStorage.removeItem("@bookings");
+            await AsyncStorage.removeItem(BOOKINGS_KEY);
             setCounts((prev) => ({ ...prev, bookings: 0, revenue: 0 }));
             setRecentBookings([]);
-            Alert.alert("Cleared", "Local bookings have been cleared.");
+            Alert.alert('Cleared', 'Local bookings have been cleared.');
           },
         },
       ]
@@ -166,9 +171,9 @@ export default function AdminProfile() {
         <View style={adminProfileStyles.header}>
           <Image
             source={
-              adminUser.profileImage
-                ? { uri: adminUser.profileImage }
-                : require("../../assets/def-pfp.jpg")
+              adminUser.profileImage || adminUser.profilePic
+                ? { uri: adminUser.profileImage || adminUser.profilePic }
+                : require('../../assets/def-pfp.jpg')
             }
             style={adminProfileStyles.avatar}
           />
@@ -195,19 +200,19 @@ export default function AdminProfile() {
           <Text style={adminProfileStyles.sectionTitle}>Console Shortcuts</Text>
           <Text style={adminProfileStyles.label}>Active Cinema Context</Text>
           <Text style={adminProfileStyles.value}>
-            {selectedCinema ? selectedCinema.name : "All Cinemas / Default"}
+            {selectedCinema ? selectedCinema.name : 'All Cinemas / Default'}
           </Text>
 
           <Pressable
             style={adminProfileStyles.secondaryButton}
-            onPress={() => router.push("/(admin)")}
+            onPress={() => router.push('/(admin)')}
           >
             <Text style={adminProfileStyles.secondaryButtonText}>Manage Movies</Text>
           </Pressable>
 
           <Pressable
             style={adminProfileStyles.secondaryButton}
-            onPress={() => router.push("/UpdateProfileScreen")}
+            onPress={() => router.push('/UpdateProfileScreen')}
           >
             <Text style={adminProfileStyles.secondaryButtonText}>Update Admin Profile</Text>
           </Pressable>
@@ -234,7 +239,7 @@ export default function AdminProfile() {
           )}
         </View>
 
-        <View style={{ alignItems: "center", marginTop: 20, gap: 12 }}>
+        <View style={{ alignItems: 'center', marginTop: 20, gap: 12 }}>
           <Button title="Log Out" onPress={confirmLogout} />
         </View>
 
@@ -248,57 +253,57 @@ export default function AdminProfile() {
 
 const adminProfileStyles = {
   content: { padding: 20, paddingBottom: 140 },
-  header: { alignItems: "center", marginBottom: 24, gap: 6 },
+  header: { alignItems: 'center', marginBottom: 24, gap: 6 },
   avatar: { width: 120, height: 120, borderRadius: 60, marginBottom: 8 },
-  title: { color: "#FFFFFF", fontSize: 26, fontWeight: "bold" },
-  email: { color: "#AAAAAA", fontSize: 14 },
-  statsRow: { flexDirection: "row", gap: 10, marginBottom: 20 },
+  title: { color: '#FFFFFF', fontSize: 26, fontWeight: 'bold' },
+  email: { color: '#AAAAAA', fontSize: 14 },
+  statsRow: { flexDirection: 'row', gap: 10, marginBottom: 20 },
   stat: {
     flex: 1,
-    backgroundColor: "#1A1A1A",
+    backgroundColor: '#1A1A1A',
     padding: 14,
-    alignItems: "center",
+    alignItems: 'center',
     borderRadius: 6,
   },
-  statValue: { color: "#FFFFFF", fontSize: 20, fontWeight: "bold" },
-  statLabel: { color: "#AAAAAA", fontSize: 12, marginTop: 4 },
+  statValue: { color: '#FFFFFF', fontSize: 20, fontWeight: 'bold' },
+  statLabel: { color: '#AAAAAA', fontSize: 12, marginTop: 4 },
   section: {
-    backgroundColor: "#1A1A1A",
+    backgroundColor: '#1A1A1A',
     padding: 16,
     borderRadius: 6,
     marginBottom: 16,
   },
   sectionTitle: {
-    color: "#FFFFFF",
+    color: '#FFFFFF',
     fontSize: 18,
-    fontWeight: "bold",
+    fontWeight: 'bold',
     marginBottom: 6,
   },
   label: {
-    color: "#D62828",
+    color: '#D62828',
     fontSize: 14,
-    fontWeight: "bold",
+    fontWeight: 'bold',
     marginTop: 12,
   },
   value: {
-    color: "#FFFFFF",
+    color: '#FFFFFF',
     fontSize: 17,
     marginTop: 4,
   },
   secondaryButton: {
-    backgroundColor: "#333333",
+    backgroundColor: '#333333',
     padding: 12,
     borderRadius: 6,
-    alignItems: "center",
+    alignItems: 'center',
     marginTop: 12,
   },
-  secondaryButtonText: { color: "#FFFFFF", fontWeight: "bold" },
+  secondaryButtonText: { color: '#FFFFFF', fontWeight: 'bold' },
   activityRow: {
     borderTopWidth: 1,
-    borderTopColor: "#333333",
+    borderTopColor: '#333333',
     paddingVertical: 10,
   },
-  activityMeta: { color: "#AAAAAA", fontSize: 13, marginTop: 4 },
-  dangerAction: { alignItems: "center", padding: 14, marginTop: 8 },
-  dangerText: { color: "#F87171", fontWeight: "bold" },
+  activityMeta: { color: '#AAAAAA', fontSize: 13, marginTop: 4 },
+  dangerAction: { alignItems: 'center', padding: 14, marginTop: 8 },
+  dangerText: { color: '#F87171', fontWeight: 'bold' },
 };

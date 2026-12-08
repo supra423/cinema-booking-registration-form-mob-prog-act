@@ -14,6 +14,7 @@ import { router } from 'expo-router';
 import { RegisterScreenStyles } from '../src/Styles';
 import Button from '../src/components/Button';
 import { MoveLeft, Eye, EyeOff } from 'lucide-react-native';
+import { supabase } from '../src/lib/supabase';
 
 const MOVIE_CATEGORIES = [
   'Action',
@@ -36,12 +37,36 @@ const MOVIE_CATEGORIES = [
 ];
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function calculateAgeFromBirthdate(dateString) {
+  const [year, month, day] = dateString.split('-').map(Number);
+  const birthDate = new Date(year, month - 1, day);
+
+  if (
+    birthDate.getFullYear() !== year ||
+    birthDate.getMonth() !== month - 1 ||
+    birthDate.getDate() !== day
+  ) {
+    return null;
+  }
+
+  const today = new Date();
+  if (birthDate > today) return null;
+
+  let age = today.getFullYear() - year;
+  const monthDiff = today.getMonth() - (month - 1);
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < day)) {
+    age--;
+  }
+  return age;
+}
 
 export default function RegisterScreen() {
   const [form, setForm] = useState({
     name: '',
     email: '',
-    age: '',
+    birthdate: '',
     password: '',
     confirmPassword: '',
     backupPassword: '',
@@ -54,7 +79,6 @@ export default function RegisterScreen() {
   const [hideBackupPassword, setHideBackupPassword] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Dropdown States
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -75,12 +99,7 @@ export default function RegisterScreen() {
   );
 
   const handleChange = (field) => (value) => {
-    if (field === 'age') {
-      const numericValue = value.replace(/[^0-9]/g, '');
-      setForm((prev) => ({ ...prev, [field]: numericValue }));
-    } else {
-      setForm((prev) => ({ ...prev, [field]: value }));
-    }
+    setForm((prev) => ({ ...prev, [field]: value }));
   };
 
   const handleCategorySearch = (text) => {
@@ -117,17 +136,17 @@ export default function RegisterScreen() {
 
     const trimmedName = form.name.trim();
     const trimmedEmail = form.email.trim().toLowerCase();
+    const trimmedBirthdate = form.birthdate.trim();
     const trimmedBackupPassword = form.backupPassword.trim();
     const trimmedCategory = form.favoriteMovieCategory.trim();
-    const parsedAge = Number(form.age);
 
     if (
       !trimmedName ||
       !trimmedEmail ||
+      !trimmedBirthdate ||
       !form.password ||
       !form.confirmPassword ||
       !trimmedBackupPassword ||
-      !form.age ||
       !trimmedCategory
     ) {
       Alert.alert('Error', 'Please fill in all required fields.');
@@ -139,6 +158,20 @@ export default function RegisterScreen() {
         'Invalid Email',
         'Please enter a valid email address (e.g., name@example.com).'
       );
+      return;
+    }
+
+    if (!DATE_REGEX.test(trimmedBirthdate)) {
+      Alert.alert(
+        'Invalid Birthdate',
+        'Use YYYY-MM-DD format (e.g., 2005-08-14).'
+      );
+      return;
+    }
+
+    const computedAge = calculateAgeFromBirthdate(trimmedBirthdate);
+    if (computedAge === null || computedAge < 1 || computedAge > 120) {
+      Alert.alert('Invalid Birthdate', 'Please enter a valid birthdate.');
       return;
     }
 
@@ -171,43 +204,64 @@ export default function RegisterScreen() {
       return;
     }
 
-    if (!Number.isInteger(parsedAge) || parsedAge < 1 || parsedAge > 120) {
-      Alert.alert('Invalid Age', 'Please enter a valid age between 1 and 120.');
-      return;
-    }
-
     setIsSubmitting(true);
 
     try {
-      const existingData = await AsyncStorage.getItem('@users_list');
-      const parsedUsers = existingData ? JSON.parse(existingData) : [];
-      const usersList = Array.isArray(parsedUsers) ? parsedUsers : [];
+      const { data: existingUser, error: lookupError } = await supabase
+        .from('users')
+        .select('id')
+        .eq('email', trimmedEmail)
+        .maybeSingle();
 
-      const emailExists = usersList.some(
-        (existingUser) =>
-          String(existingUser?.email || '')
-            .trim()
-            .toLowerCase() === trimmedEmail
-      );
+      if (lookupError) {
+        throw lookupError;
+      }
 
-      if (emailExists) {
+      if (existingUser) {
         setIsSubmitting(false);
         Alert.alert('Error', 'An account with this email already exists.');
         return;
       }
 
+      const { data: insertedRow, error: insertError } = await supabase
+        .from('users')
+        .insert([
+          {
+            username: trimmedName,
+            email: trimmedEmail,
+            password_hash: form.password,
+            backup_pass_hash: trimmedBackupPassword,
+            birthdate: trimmedBirthdate,
+            age: computedAge,
+            favorite_category: [trimmedCategory],
+            role: 'user',
+          },
+        ])
+        .select()
+        .single();
+
+      if (insertError) {
+        throw insertError;
+      }
+
       const createdUser = {
-        name: trimmedName,
-        email: trimmedEmail,
-        age: String(parsedAge),
-        password: form.password,
-        backupPassword: trimmedBackupPassword,
-        favoriteMovieCategory: trimmedCategory,
-        role: 'user',
-        userId: `user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        userId: String(insertedRow.id),
+        name: insertedRow.username,
+        email: insertedRow.email,
+        birthdate: insertedRow.birthdate,
+        age: String(insertedRow.age ?? computedAge),
+        favoriteMovieCategory:
+          insertedRow.favorite_category?.[0] || trimmedCategory,
+        favoriteCategory: insertedRow.favorite_category || [trimmedCategory],
+        profilePic: insertedRow.profile_pic,
+        role: insertedRow.role || 'user',
       };
 
+      const existingData = await AsyncStorage.getItem('@users_list');
+      const parsedUsers = existingData ? JSON.parse(existingData) : [];
+      const usersList = Array.isArray(parsedUsers) ? parsedUsers : [];
       const updatedList = [...usersList, createdUser];
+
       await AsyncStorage.setItem('@users_list', JSON.stringify(updatedList));
       await AsyncStorage.setItem('@active_user', JSON.stringify(createdUser));
 
@@ -221,7 +275,7 @@ export default function RegisterScreen() {
         setForm({
           name: '',
           email: '',
-          age: '',
+          birthdate: '',
           password: '',
           confirmPassword: '',
           backupPassword: '',
@@ -237,9 +291,12 @@ export default function RegisterScreen() {
         });
       }, 5000);
     } catch (error) {
-      console.log('AsyncStorage Error:', error);
+      console.log('Registration Error:', error);
       setIsSubmitting(false);
-      Alert.alert('Error', 'Failed to save registration data.');
+      Alert.alert(
+        'Error',
+        error?.message || 'Failed to save registration data.'
+      );
     }
   };
 
@@ -297,6 +354,17 @@ export default function RegisterScreen() {
             autoCorrect={false}
           />
 
+          <Text style={RegisterScreenStyles.label}>Birthdate:</Text>
+          <TextInput
+            style={RegisterScreenStyles.field}
+            placeholder="YYYY-MM-DD (e.g. 2005-08-14)"
+            placeholderTextColor="gray"
+            value={form.birthdate}
+            onChangeText={handleChange('birthdate')}
+            keyboardType="numbers-and-punctuation"
+            maxLength={10}
+          />
+
           <Text style={RegisterScreenStyles.label}>Password:</Text>
           <View
             style={{
@@ -329,9 +397,9 @@ export default function RegisterScreen() {
               }}
             >
               {hidePassword ? (
-                <Eye size={22} color="#111111" />
-              ) : (
                 <EyeOff size={22} color="#111111" />
+              ) : (
+                <Eye size={22} color="#111111" />
               )}
             </TouchableOpacity>
           </View>
@@ -372,9 +440,9 @@ export default function RegisterScreen() {
               }}
             >
               {hideConfirmPassword ? (
-                <Eye size={22} color="#111111" />
-              ) : (
                 <EyeOff size={22} color="#111111" />
+              ) : (
+                <Eye size={22} color="#111111" />
               )}
             </TouchableOpacity>
           </View>
@@ -415,23 +483,12 @@ export default function RegisterScreen() {
               }}
             >
               {hideBackupPassword ? (
-                <Eye size={22} color="#111111" />
-              ) : (
                 <EyeOff size={22} color="#111111" />
+              ) : (
+                <Eye size={22} color="#111111" />
               )}
             </TouchableOpacity>
           </View>
-
-          <Text style={RegisterScreenStyles.label}>Age:</Text>
-          <TextInput
-            style={RegisterScreenStyles.field}
-            placeholder="Enter Age"
-            placeholderTextColor="gray"
-            value={form.age}
-            onChangeText={handleChange('age')}
-            keyboardType="numeric"
-            maxLength={3}
-          />
 
           <Text style={RegisterScreenStyles.label}>Favorite Movie Category:</Text>
           <View
