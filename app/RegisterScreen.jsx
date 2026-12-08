@@ -44,12 +44,14 @@ export default function RegisterScreen() {
     age: '',
     password: '',
     confirmPassword: '',
+    backupPassword: '',
     favoriteMovieCategory: '',
   });
 
   const [registeredUser, setRegisteredUser] = useState(null);
   const [hidePassword, setHidePassword] = useState(true);
   const [hideConfirmPassword, setHideConfirmPassword] = useState(true);
+  const [hideBackupPassword, setHideBackupPassword] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Dropdown States
@@ -115,6 +117,7 @@ export default function RegisterScreen() {
 
     const trimmedName = form.name.trim();
     const trimmedEmail = form.email.trim().toLowerCase();
+    const trimmedBackupPassword = form.backupPassword.trim();
     const trimmedCategory = form.favoriteMovieCategory.trim();
     const parsedAge = Number(form.age);
 
@@ -123,6 +126,7 @@ export default function RegisterScreen() {
       !trimmedEmail ||
       !form.password ||
       !form.confirmPassword ||
+      !trimmedBackupPassword ||
       !form.age ||
       !trimmedCategory
     ) {
@@ -148,6 +152,22 @@ export default function RegisterScreen() {
 
     if (form.password !== form.confirmPassword) {
       Alert.alert('Error', 'Passwords do not match.');
+      return;
+    }
+
+    if (trimmedBackupPassword.length < 4) {
+      Alert.alert(
+        'Weak Backup Code',
+        'Backup password/code must be at least 4 characters long.'
+      );
+      return;
+    }
+
+    if (trimmedBackupPassword === form.password) {
+      Alert.alert(
+        'Use a Different Code',
+        'Backup password/code should be different from your main password.'
+      );
       return;
     }
 
@@ -181,6 +201,7 @@ export default function RegisterScreen() {
         email: trimmedEmail,
         age: String(parsedAge),
         password: form.password,
+        backupPassword: trimmedBackupPassword,
         favoriteMovieCategory: trimmedCategory,
         role: 'user',
         userId: `user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -203,6 +224,7 @@ export default function RegisterScreen() {
           age: '',
           password: '',
           confirmPassword: '',
+          backupPassword: '',
           favoriteMovieCategory: '',
         });
         setSearchQuery('');
@@ -350,6 +372,49 @@ export default function RegisterScreen() {
               }}
             >
               {hideConfirmPassword ? (
+                <Eye size={22} color="#111111" />
+              ) : (
+                <EyeOff size={22} color="#111111" />
+              )}
+            </TouchableOpacity>
+          </View>
+
+          <Text style={RegisterScreenStyles.label}>Backup Code / Password:</Text>
+          <View
+            style={{
+              width: '90%',
+              maxWidth: 360,
+              alignSelf: 'center',
+              justifyContent: 'center',
+              marginTop: 6,
+            }}
+          >
+            <TextInput
+              style={[
+                RegisterScreenStyles.field,
+                { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
+              ]}
+              placeholder="Enter backup code for password recovery"
+              placeholderTextColor="gray"
+              value={form.backupPassword}
+              onChangeText={handleChange('backupPassword')}
+              secureTextEntry={hideBackupPassword}
+              autoCapitalize="none"
+            />
+            <TouchableOpacity
+              onPress={() => setHideBackupPassword(!hideBackupPassword)}
+              accessibilityLabel={
+                hideBackupPassword
+                  ? 'Show backup password'
+                  : 'Hide backup password'
+              }
+              style={{
+                position: 'absolute',
+                right: 10,
+                padding: 6,
+              }}
+            >
+              {hideBackupPassword ? (
                 <Eye size={22} color="#111111" />
               ) : (
                 <EyeOff size={22} color="#111111" />

@@ -15,20 +15,76 @@ import { Eye, EyeOff } from "lucide-react-native";
 import Button from "../src/components/Button";
 import { LoginScreenStyles } from "../src/Styles";
 import * as ImagePicker from "expo-image-picker";
+import { supabase } from "../src/lib/supabase";
 
 const ADMIN_ACCOUNT_KEY = "@admin_account";
+const AVATARS_BUCKET = "avatars";
+
+function isLocalUri(uri) {
+  return (
+    typeof uri === "string" &&
+    /^(file|content|ph|assets-library):\/\//i.test(uri.trim())
+  );
+}
+
+async function uploadAvatarToStorage(userKey, localUri) {
+  if (!supabase || !localUri || !isLocalUri(localUri)) return null;
+
+  try {
+    const response = await fetch(localUri);
+    const arrayBuffer = await response.arrayBuffer();
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) return null;
+
+    const clean = localUri.split("?")[0].toLowerCase();
+    const ext = clean.endsWith(".png")
+      ? "png"
+      : clean.endsWith(".webp")
+        ? "webp"
+        : "jpg";
+    const mime =
+      ext === "png"
+        ? "image/png"
+        : ext === "webp"
+          ? "image/webp"
+          : "image/jpeg";
+
+    const safeId = String(userKey || Date.now()).replace(/[^a-zA-Z0-9_-]/g, "_");
+    const filePath = `users/${safeId}.${ext}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from(AVATARS_BUCKET)
+      .upload(filePath, arrayBuffer, {
+        contentType: mime,
+        upsert: true,
+      });
+
+    if (uploadError) {
+      console.warn("Supabase avatar upload failed:", uploadError.message);
+      return null;
+    }
+
+    const { data } = supabase.storage.from(AVATARS_BUCKET).getPublicUrl(filePath);
+    return data?.publicUrl ? `${data.publicUrl}?v=${Date.now()}` : null;
+  } catch (err) {
+    console.warn("Error uploading avatar to storage:", err);
+    return null;
+  }
+}
 
 export default function UpdateProfileScreen() {
   const [user, setUser] = useState(null);
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [backupPassword, setBackupPassword] = useState("");
   const [hidePassword, setHidePassword] = useState(true);
   const [hideConfirmPassword, setHideConfirmPassword] = useState(true);
+  const [hideBackupPassword, setHideBackupPassword] = useState(true);
   const [email, setEmail] = useState("");
   const [age, setAge] = useState("");
   const [favoriteMovieCategory, setFavoriteMovieCategory] = useState("");
   const [profileImage, setProfileImage] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
 
   const isAdmin = user?.role === "admin";
 
@@ -64,12 +120,19 @@ export default function UpdateProfileScreen() {
         setName(activeUser.name || "");
         setPassword(existingPassword);
         setConfirmPassword(activeUser.confirmPassword || existingPassword);
+        setBackupPassword(activeUser.backupPassword || "");
         setHidePassword(true);
         setHideConfirmPassword(true);
+        setHideBackupPassword(true);
         setEmail(activeUser.email || "");
         setAge(activeUser.age ? String(activeUser.age) : "");
         setFavoriteMovieCategory(activeUser.favoriteMovieCategory || "");
-        setProfileImage(activeUser.profileImage || null);
+        setProfileImage(
+          activeUser.profileImage ||
+            activeUser.avatar_url ||
+            activeUser.profile_image ||
+            null
+        );
       }
     };
 
@@ -77,11 +140,12 @@ export default function UpdateProfileScreen() {
   }, []);
 
   const handleUpdate = async () => {
-    if (!user) return;
+    if (!user || isSaving) return;
 
     const trimmedName = name.trim();
     const trimmedPassword = password.trim();
     const trimmedConfirmPassword = confirmPassword.trim();
+    const trimmedBackupPassword = backupPassword.trim();
     const trimmedEmail = email.trim();
     const trimmedAge = age.trim();
     const trimmedCategory = favoriteMovieCategory.trim();
@@ -102,28 +166,85 @@ export default function UpdateProfileScreen() {
         return;
       }
     } else {
-      if (!trimmedName || !trimmedEmail || !trimmedAge || !trimmedCategory) {
-        Alert.alert("Error", "Please complete all fields.");
+      if (
+        !trimmedName ||
+        !trimmedEmail ||
+        !trimmedAge ||
+        !trimmedCategory ||
+        !trimmedBackupPassword
+      ) {
+        Alert.alert("Error", "Please complete all fields, including your backup code.");
+        return;
+      }
+
+      if (trimmedBackupPassword.length < 4) {
+        Alert.alert(
+          "Weak Backup Code",
+          "Backup code must be at least 4 characters long."
+        );
+        return;
+      }
+
+      if (trimmedPassword && trimmedBackupPassword === trimmedPassword) {
+        Alert.alert(
+          "Use a Different Code",
+          "Backup code should be different from your main password."
+        );
         return;
       }
     }
+
+    setIsSaving(true);
 
     try {
       const previousEmail = user.email;
       const stableUserId = user.userId || `user-${Date.now()}`;
       const storedUsers = await AsyncStorage.getItem("@users_list");
       const usersList = storedUsers ? JSON.parse(storedUsers) : [];
-      const duplicateEmail = !isAdmin && usersList.some(
-        (existingUser) =>
-          String(existingUser.email).trim().toLowerCase() !==
-            String(previousEmail).trim().toLowerCase() &&
-          String(existingUser.email).trim().toLowerCase() ===
-            trimmedEmail.toLowerCase()
-      );
+      const duplicateEmail =
+        !isAdmin &&
+        usersList.some(
+          (existingUser) =>
+            String(existingUser.email).trim().toLowerCase() !==
+              String(previousEmail).trim().toLowerCase() &&
+            String(existingUser.email).trim().toLowerCase() ===
+              trimmedEmail.toLowerCase()
+        );
 
       if (duplicateEmail) {
+        setIsSaving(false);
         Alert.alert("Error", "An account with this email already exists.");
         return;
+      }
+
+      let resolvedAvatar = profileImage;
+      if (profileImage && isLocalUri(profileImage)) {
+        const uploadedUrl = await uploadAvatarToStorage(
+          stableUserId,
+          profileImage
+        );
+        if (uploadedUrl) {
+          resolvedAvatar = uploadedUrl;
+        }
+      }
+
+      if (supabase && !isAdmin && resolvedAvatar && /^https?:\/\//i.test(resolvedAvatar)) {
+        try {
+          await supabase
+            .from("profiles")
+            .upsert(
+              {
+                id: String(stableUserId),
+                email: trimmedEmail.toLowerCase(),
+                name: trimmedName,
+                avatar_url: resolvedAvatar,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "id" }
+            );
+        } catch (syncErr) {
+          console.warn("Supabase profile sync skipped:", syncErr);
+        }
       }
 
       const updatedUser = isAdmin
@@ -134,7 +255,7 @@ export default function UpdateProfileScreen() {
             username: trimmedName,
             password: trimmedPassword,
             confirmPassword: trimmedConfirmPassword,
-            profileImage,
+            profileImage: resolvedAvatar,
             role: "admin",
           }
         : {
@@ -144,13 +265,14 @@ export default function UpdateProfileScreen() {
             email: trimmedEmail,
             age: trimmedAge,
             favoriteMovieCategory: trimmedCategory,
-            profileImage,
+            backupPassword: trimmedBackupPassword,
+            profileImage: resolvedAvatar,
+            avatar_url: /^https?:\/\//i.test(String(resolvedAvatar || ""))
+              ? resolvedAvatar
+              : user.avatar_url,
           };
 
-      await AsyncStorage.setItem(
-        "@active_user",
-        JSON.stringify(updatedUser)
-      );
+      await AsyncStorage.setItem("@active_user", JSON.stringify(updatedUser));
 
       if (isAdmin) {
         await AsyncStorage.setItem(
@@ -167,10 +289,7 @@ export default function UpdateProfileScreen() {
           : existingUser
       );
 
-      await AsyncStorage.setItem(
-        "@users_list",
-        JSON.stringify(updatedUsers)
-      );
+      await AsyncStorage.setItem("@users_list", JSON.stringify(updatedUsers));
 
       if (!isAdmin && trimmedEmail !== previousEmail) {
         const storedBookings = await AsyncStorage.getItem("@bookings");
@@ -184,10 +303,9 @@ export default function UpdateProfileScreen() {
         await AsyncStorage.setItem("@bookings", JSON.stringify(migratedBookings));
       }
 
-      const destination = isAdmin
-        ? "/(admin)/adminProfile"
-        : "/(tabs)/profile";
+      const destination = isAdmin ? "/(admin)/adminProfile" : "/(tabs)/profile";
 
+      setIsSaving(false);
       Alert.alert(
         "Success",
         isAdmin
@@ -201,6 +319,7 @@ export default function UpdateProfileScreen() {
         ]
       );
     } catch (error) {
+      setIsSaving(false);
       Alert.alert("Error", "Could not update profile.");
     }
   };
@@ -381,10 +500,54 @@ export default function UpdateProfileScreen() {
               onChangeText={setFavoriteMovieCategory}
               placeholder="Enter favorite category"
             />
+
+            <Text style={LoginScreenStyles.label}>Backup Code / Password</Text>
+            <View
+              style={{
+                width: "90%",
+                maxWidth: 360,
+                alignSelf: "center",
+                justifyContent: "center",
+                marginTop: 6,
+              }}
+            >
+              <TextInput
+                style={[
+                  LoginScreenStyles.field,
+                  { width: "100%", maxWidth: "100%", marginTop: 0, paddingRight: 44 },
+                ]}
+                value={backupPassword}
+                onChangeText={setBackupPassword}
+                secureTextEntry={hideBackupPassword}
+                autoCapitalize="none"
+                placeholder="Enter backup code for recovery"
+              />
+              <TouchableOpacity
+                onPress={() => setHideBackupPassword((prev) => !prev)}
+                accessibilityLabel={
+                  hideBackupPassword ? "Show backup code" : "Hide backup code"
+                }
+                style={{
+                  position: "absolute",
+                  right: 10,
+                  padding: 6,
+                }}
+              >
+                {hideBackupPassword ? (
+                  <Eye size={22} color="#111111" />
+                ) : (
+                  <EyeOff size={22} color="#111111" />
+                )}
+              </TouchableOpacity>
+            </View>
           </>
         )}
 
-        <Button title="Save Changes" onPress={handleUpdate} />
+        <Button
+          title={isSaving ? "Saving..." : "Save Changes"}
+          onPress={handleUpdate}
+          disabled={isSaving}
+        />
       </View>
     </ScrollView>
   );

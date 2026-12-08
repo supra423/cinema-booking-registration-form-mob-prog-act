@@ -20,14 +20,15 @@ export default function LoginScreen() {
   const [hidePassword, setHidePassword] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  // Forgot / Reset Password state
+  // Forgot / Reset Password via Backup Code state
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
   const [resetIdentifier, setResetIdentifier] = useState('');
-  const [currentPassword, setCurrentPassword] = useState('');
+  const [backupCodeInput, setBackupCodeInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [hideCurrentPassword, setHideCurrentPassword] = useState(true);
+  const [hideBackupCode, setHideBackupCode] = useState(true);
   const [hideNewPassword, setHideNewPassword] = useState(true);
+  const [hideConfirmNewPassword, setHideConfirmNewPassword] = useState(true);
 
   const handleLogin = async () => {
     if (isLoggingIn) return;
@@ -45,7 +46,6 @@ export default function LoginScreen() {
       const usersList = Array.isArray(parsedUsers) ? parsedUsers : [];
       const normalized = trimmedIdentifier.toLowerCase();
 
-      // Prefer exact email match first so an email never collides with another user's name
       const emailMatches = usersList.filter(
         (user) => String(user?.email || '').trim().toLowerCase() === normalized
       );
@@ -107,21 +107,23 @@ export default function LoginScreen() {
 
   const openForgotModal = () => {
     setResetIdentifier(identifier.trim());
-    setCurrentPassword('');
+    setBackupCodeInput('');
     setNewPassword('');
     setConfirmNewPassword('');
-    setHideCurrentPassword(true);
+    setHideBackupCode(true);
     setHideNewPassword(true);
+    setHideConfirmNewPassword(true);
     setForgotModalVisible(true);
   };
 
   const handleResetPassword = async () => {
     const normalized = resetIdentifier.trim().toLowerCase();
+    const trimmedBackup = backupCodeInput.trim();
 
-    if (!normalized || !currentPassword || !newPassword || !confirmNewPassword) {
+    if (!normalized || !trimmedBackup || !newPassword || !confirmNewPassword) {
       Alert.alert(
         'Error',
-        'Please enter your account, current password, new password, and confirmation.'
+        'Please enter your account, backup code, new password, and confirmation.'
       );
       return;
     }
@@ -159,22 +161,15 @@ export default function LoginScreen() {
         return;
       }
 
-      const verifiedIndices = matchingIndices.filter(
-        (idx) => usersList[idx]?.password === currentPassword
-      );
+      const verifiedIndices = matchingIndices.filter((idx) => {
+        const storedBackup = String(usersList[idx]?.backupPassword ?? '').trim();
+        return storedBackup.length > 0 && storedBackup === trimmedBackup;
+      });
 
       if (verifiedIndices.length === 0) {
         Alert.alert(
           'Verification Failed',
-          'Current password is incorrect for this account.'
-        );
-        return;
-      }
-
-      if (newPassword === currentPassword) {
-        Alert.alert(
-          'Same Password',
-          'New password must be different from your current password.'
+          'Backup code is incorrect or not set for this account.'
         );
         return;
       }
@@ -190,6 +185,22 @@ export default function LoginScreen() {
 
       await AsyncStorage.setItem('@users_list', JSON.stringify(updatedUsers));
 
+      const activeRaw = await AsyncStorage.getItem('@active_user');
+      if (activeRaw) {
+        const activeUser = JSON.parse(activeRaw);
+        const activeMatches = matchingIndices.some(
+          (idx) =>
+            String(usersList[idx]?.userId ?? '') === String(activeUser?.userId ?? '') &&
+            verifiedIndices.includes(idx)
+        );
+        if (activeMatches) {
+          await AsyncStorage.setItem(
+            '@active_user',
+            JSON.stringify({ ...activeUser, password: newPassword })
+          );
+        }
+      }
+
       if (identifier.trim().toLowerCase() === normalized) {
         setPassword('');
       }
@@ -197,7 +208,7 @@ export default function LoginScreen() {
       setForgotModalVisible(false);
       Alert.alert(
         'Password Updated',
-        'Your password has been updated. You can now log in.'
+        'Your password has been reset using your backup code. You can now log in.'
       );
     } catch (error) {
       Alert.alert('Error', 'Failed to reset password.');
@@ -344,7 +355,7 @@ export default function LoginScreen() {
               autoCorrect={false}
             />
 
-            <Text style={LoginScreenStyles.label}>Current Password</Text>
+            <Text style={LoginScreenStyles.label}>Backup Code / Password</Text>
             <View
               style={{
                 width: '100%',
@@ -353,24 +364,25 @@ export default function LoginScreen() {
               }}
             >
               <TextInput
-                secureTextEntry={hideCurrentPassword}
+                secureTextEntry={hideBackupCode}
                 style={[
                   LoginScreenStyles.field,
                   { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
                 ]}
-                placeholder="Enter current password"
+                placeholder="Enter your backup code"
                 placeholderTextColor="gray"
-                value={currentPassword}
-                onChangeText={setCurrentPassword}
+                value={backupCodeInput}
+                onChangeText={setBackupCodeInput}
+                autoCapitalize="none"
               />
               <TouchableOpacity
-                onPress={() => setHideCurrentPassword(!hideCurrentPassword)}
+                onPress={() => setHideBackupCode(!hideBackupCode)}
                 accessibilityLabel={
-                  hideCurrentPassword ? 'Show current password' : 'Hide current password'
+                  hideBackupCode ? 'Show backup code' : 'Hide backup code'
                 }
                 style={{ position: 'absolute', right: 10, padding: 6 }}
               >
-                {hideCurrentPassword ? (
+                {hideBackupCode ? (
                   <Eye size={22} color="#111111" />
                 ) : (
                   <EyeOff size={22} color="#111111" />
@@ -396,6 +408,7 @@ export default function LoginScreen() {
                 placeholderTextColor="gray"
                 value={newPassword}
                 onChangeText={setNewPassword}
+                autoCapitalize="none"
               />
               <TouchableOpacity
                 onPress={() => setHideNewPassword(!hideNewPassword)}
@@ -421,7 +434,7 @@ export default function LoginScreen() {
               }}
             >
               <TextInput
-                secureTextEntry={hideNewPassword}
+                secureTextEntry={hideConfirmNewPassword}
                 style={[
                   LoginScreenStyles.field,
                   { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
@@ -430,17 +443,18 @@ export default function LoginScreen() {
                 placeholderTextColor="gray"
                 value={confirmNewPassword}
                 onChangeText={setConfirmNewPassword}
+                autoCapitalize="none"
               />
               <TouchableOpacity
-                onPress={() => setHideNewPassword(!hideNewPassword)}
+                onPress={() => setHideConfirmNewPassword(!hideConfirmNewPassword)}
                 accessibilityLabel={
-                  hideNewPassword
+                  hideConfirmNewPassword
                     ? 'Show confirm new password'
                     : 'Hide confirm new password'
                 }
                 style={{ position: 'absolute', right: 10, padding: 6 }}
               >
-                {hideNewPassword ? (
+                {hideConfirmNewPassword ? (
                   <Eye size={22} color="#111111" />
                 ) : (
                   <EyeOff size={22} color="#111111" />
