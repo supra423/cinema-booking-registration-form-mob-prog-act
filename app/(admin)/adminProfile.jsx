@@ -181,7 +181,7 @@ export default function AdminProfile() {
           <Text style={adminProfileStyles.email}>{adminUser.email}</Text>
         </View>
 
-        <View style={adminProfileStyles.statsRow}>
+
           <View style={adminProfileStyles.stat}>
             <Text style={adminProfileStyles.statValue}>{counts.bookings}</Text>
             <Text style={adminProfileStyles.statLabel}>Bookings</Text>
@@ -194,7 +194,6 @@ export default function AdminProfile() {
             <Text style={adminProfileStyles.statValue}>₱{counts.revenue}</Text>
             <Text style={adminProfileStyles.statLabel}>Total Sales</Text>
           </View>
-        </View>
 
         <View style={adminProfileStyles.section}>
           <Text style={adminProfileStyles.sectionTitle}>Console Shortcuts</Text>
@@ -264,6 +263,7 @@ const adminProfileStyles = {
     padding: 14,
     alignItems: 'center',
     borderRadius: 6,
+    marginBottom: 16,
   },
   statValue: { color: '#FFFFFF', fontSize: 20, fontWeight: 'bold' },
   statLabel: { color: '#AAAAAA', fontSize: 12, marginTop: 4 },

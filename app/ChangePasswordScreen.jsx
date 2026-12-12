@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import {
+  Alert,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 import { Eye, EyeOff } from 'lucide-react-native';
@@ -17,6 +25,7 @@ export default function ChangePasswordScreen() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [errors, setErrors] = useState({});
 
   const [hideCurrentPassword, setHideCurrentPassword] = useState(true);
   const [hideNewPassword, setHideNewPassword] = useState(true);
@@ -28,11 +37,23 @@ export default function ChangePasswordScreen() {
     });
   }, []);
 
+  const clearError = (field) => {
+    setErrors((prev) => (prev[field] ? { ...prev, [field]: false } : prev));
+  };
+
   const handleChangePassword = async () => {
     if (isSaving) return;
 
+    const nextErrors = {};
+    if (!currentPassword) nextErrors.currentPassword = true;
+    if (!newPassword || newPassword.length < 6) nextErrors.newPassword = true;
+    if (!confirmPassword || newPassword !== confirmPassword) {
+      nextErrors.confirmPassword = true;
+    }
+    setErrors(nextErrors);
+
     if (!user || !currentPassword || !newPassword || !confirmPassword) {
-      Alert.alert('Error', 'Please complete all fields.');
+      Alert.alert('Error', 'Please complete all highlighted fields.');
       return;
     }
 
@@ -57,6 +78,18 @@ export default function ChangePasswordScreen() {
       setIsSaving(false);
 
       if (!result.ok) {
+        const msg = String(result.message || '').toLowerCase();
+        const isCurrentWrong =
+          msg.includes('current') ||
+          msg.includes('incorrect') ||
+          msg.includes('wrong') ||
+          msg.includes('invalid') ||
+          msg.includes('password');
+
+        setErrors((prev) => ({
+          ...prev,
+          currentPassword: isCurrentWrong ? true : prev.currentPassword,
+        }));
         Alert.alert('Error', result.message);
         return;
       }
@@ -68,9 +101,11 @@ export default function ChangePasswordScreen() {
         { text: 'OK', onPress: () => router.replace(destination) },
       ]);
     } catch (error) {
-      console.log('Change password error:', error);
       setIsSaving(false);
-      Alert.alert('Error', error?.message || 'Could not update password in Supabase.');
+      Alert.alert(
+        'Error',
+        error?.message || 'Could not update password in Supabase.'
+      );
     }
   };
 
@@ -82,110 +117,89 @@ export default function ChangePasswordScreen() {
       <View style={LoginScreenStyles.container}>
         <Text style={LoginScreenStyles.title}>Change Password</Text>
 
-        <Text style={LoginScreenStyles.label}>Current Password</Text>
-        <View
-          style={{
-            width: '90%',
-            maxWidth: 360,
-            alignSelf: 'center',
-            justifyContent: 'center',
-            marginTop: 6,
-          }}
-        >
+        <Text style={LoginScreenStyles.label}>Current Password *</Text>
+        <View style={localStyles.passwordWrap}>
           <TextInput
             secureTextEntry={hideCurrentPassword}
             style={[
               LoginScreenStyles.field,
-              { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
+              localStyles.passwordInput,
+              errors.currentPassword && localStyles.errorField,
             ]}
             value={currentPassword}
-            onChangeText={setCurrentPassword}
+            onChangeText={(t) => {
+              setCurrentPassword(t);
+              clearError('currentPassword');
+            }}
             placeholder="Enter current password"
             placeholderTextColor="gray"
           />
           <TouchableOpacity
             onPress={() => setHideCurrentPassword((prev) => !prev)}
-            accessibilityLabel={
-              hideCurrentPassword ? 'Show current password' : 'Hide current password'
-            }
-            style={{ position: 'absolute', right: 10, padding: 6 }}
+            style={localStyles.eyeBtn}
           >
             {hideCurrentPassword ? (
-              <Eye size={22} color="#111111" />
-            ) : (
               <EyeOff size={22} color="#111111" />
+            ) : (
+              <Eye size={22} color="#111111" />
             )}
           </TouchableOpacity>
         </View>
 
-        <Text style={LoginScreenStyles.label}>New Password</Text>
-        <View
-          style={{
-            width: '90%',
-            maxWidth: 360,
-            alignSelf: 'center',
-            justifyContent: 'center',
-            marginTop: 6,
-          }}
-        >
+        <Text style={LoginScreenStyles.label}>New Password *</Text>
+        <View style={localStyles.passwordWrap}>
           <TextInput
             secureTextEntry={hideNewPassword}
             style={[
               LoginScreenStyles.field,
-              { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
+              localStyles.passwordInput,
+              errors.newPassword && localStyles.errorField,
             ]}
             value={newPassword}
-            onChangeText={setNewPassword}
+            onChangeText={(t) => {
+              setNewPassword(t);
+              clearError('newPassword');
+            }}
             placeholder="Enter new password"
             placeholderTextColor="gray"
           />
           <TouchableOpacity
             onPress={() => setHideNewPassword((prev) => !prev)}
-            accessibilityLabel={
-              hideNewPassword ? 'Show new password' : 'Hide new password'
-            }
-            style={{ position: 'absolute', right: 10, padding: 6 }}
+            style={localStyles.eyeBtn}
           >
             {hideNewPassword ? (
-              <Eye size={22} color="#111111" />
-            ) : (
               <EyeOff size={22} color="#111111" />
+            ) : (
+              <Eye size={22} color="#111111" />
             )}
           </TouchableOpacity>
         </View>
 
-        <Text style={LoginScreenStyles.label}>Confirm New Password</Text>
-        <View
-          style={{
-            width: '90%',
-            maxWidth: 360,
-            alignSelf: 'center',
-            justifyContent: 'center',
-            marginTop: 6,
-          }}
-        >
+        <Text style={LoginScreenStyles.label}>Confirm New Password *</Text>
+        <View style={localStyles.passwordWrap}>
           <TextInput
             secureTextEntry={hideConfirmPassword}
             style={[
               LoginScreenStyles.field,
-              { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
+              localStyles.passwordInput,
+              errors.confirmPassword && localStyles.errorField,
             ]}
             value={confirmPassword}
-            onChangeText={setConfirmPassword}
+            onChangeText={(t) => {
+              setConfirmPassword(t);
+              clearError('confirmPassword');
+            }}
             placeholder="Confirm new password"
             placeholderTextColor="gray"
           />
           <TouchableOpacity
             onPress={() => setHideConfirmPassword((prev) => !prev)}
-            accessibilityLabel={
-              hideConfirmPassword ? 'Show confirm new password' : 'Hide confirm new password'
-            }
-            style={{ position: 'absolute', right: 10, padding: 6 }}
+            style={localStyles.eyeBtn}
           >
             {hideConfirmPassword ? (
-              <Eye size={22} color="#111111" />
-            ) : (
               <EyeOff size={22} color="#111111" />
+            ) : (
+              <Eye size={22} color="#111111" />
             )}
           </TouchableOpacity>
         </View>
@@ -200,3 +214,34 @@ export default function ChangePasswordScreen() {
     </ScrollView>
   );
 }
+
+const localStyles = StyleSheet.create({
+  errorField: {
+    borderWidth: 2,
+    borderColor: '#D62828',
+    backgroundColor: '#FFF5F5',
+    shadowColor: '#D62828',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.9,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  passwordWrap: {
+    width: '90%',
+    maxWidth: 360,
+    alignSelf: 'center',
+    justifyContent: 'center',
+    marginTop: 6,
+  },
+  passwordInput: {
+    width: '100%',
+    maxWidth: '100%',
+    marginTop: 0,
+    paddingRight: 44,
+  },
+  eyeBtn: {
+    position: 'absolute',
+    right: 10,
+    padding: 6,
+  },
+});

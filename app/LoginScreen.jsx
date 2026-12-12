@@ -7,6 +7,7 @@ import {
   TextInput,
   Alert,
   Modal,
+  StyleSheet,
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { LoginScreenStyles } from '../src/Styles';
@@ -22,6 +23,7 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('');
   const [hidePassword, setHidePassword] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [loginErrors, setLoginErrors] = useState({});
 
   // Forgot / Reset Password via Backup Code state
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
@@ -33,10 +35,28 @@ export default function LoginScreen() {
   const [hideNewPassword, setHideNewPassword] = useState(true);
   const [hideConfirmNewPassword, setHideConfirmNewPassword] = useState(true);
   const [isResetting, setIsResetting] = useState(false);
+  const [resetErrors, setResetErrors] = useState({});
+
+  const clearLoginError = (field) => {
+    setLoginErrors((prev) =>
+      prev[field] ? { ...prev, [field]: false } : prev
+    );
+  };
+
+  const clearResetError = (field) => {
+    setResetErrors((prev) =>
+      prev[field] ? { ...prev, [field]: false } : prev
+    );
+  };
 
   const handleLogin = async () => {
     if (isLoggingIn) return;
     const trimmedIdentifier = identifier.trim();
+
+    const nextErrors = {};
+    if (!trimmedIdentifier) nextErrors.identifier = true;
+    if (!password) nextErrors.password = true;
+    setLoginErrors(nextErrors);
 
     if (!trimmedIdentifier || !password) {
       Alert.alert('Error', 'Please fill in both email/username and password.');
@@ -52,10 +72,12 @@ export default function LoginScreen() {
 
       if (!result.ok) {
         setIsLoggingIn(false);
+        setLoginErrors({ identifier: true, password: true });
         Alert.alert('Login Failed', result.message);
         return;
       }
 
+      setLoginErrors({});
       const activeUser = result.user;
       const targetPath =
         activeUser.role === 'admin'
@@ -106,6 +128,7 @@ export default function LoginScreen() {
     setHideBackupCode(true);
     setHideNewPassword(true);
     setHideConfirmNewPassword(true);
+    setResetErrors({});
     setForgotModalVisible(true);
   };
 
@@ -113,6 +136,15 @@ export default function LoginScreen() {
     if (isResetting) return;
     const normalized = resetIdentifier.trim().toLowerCase();
     const trimmedBackup = backupCodeInput.trim();
+
+    const nextErrors = {};
+    if (!normalized) nextErrors.resetIdentifier = true;
+    if (!trimmedBackup) nextErrors.backupCodeInput = true;
+    if (!newPassword || newPassword.length < 6) nextErrors.newPassword = true;
+    if (!confirmNewPassword || newPassword !== confirmNewPassword) {
+      nextErrors.confirmNewPassword = true;
+    }
+    setResetErrors(nextErrors);
 
     if (!normalized || !trimmedBackup || !newPassword || !confirmNewPassword) {
       Alert.alert(
@@ -143,14 +175,17 @@ export default function LoginScreen() {
       setIsResetting(false);
 
       if (!result.ok) {
+        setResetErrors((prev) => ({ ...prev, backupCodeInput: true }));
         Alert.alert('Verification Failed', result.message);
         return;
       }
 
       if (identifier.trim().toLowerCase() === normalized) {
         setPassword('');
+        clearLoginError('password');
       }
 
+      setResetErrors({});
       setForgotModalVisible(false);
       Alert.alert(
         'Password Updated',
@@ -176,11 +211,17 @@ export default function LoginScreen() {
 
       <Text style={LoginScreenStyles.label}>Email or Username</Text>
       <TextInput
-        style={LoginScreenStyles.field}
+        style={[
+          LoginScreenStyles.field,
+          loginErrors.identifier && localStyles.errorField,
+        ]}
         placeholder="Enter your email or username"
         placeholderTextColor="gray"
         value={identifier}
-        onChangeText={setIdentifier}
+        onChangeText={(text) => {
+          setIdentifier(text);
+          clearLoginError('identifier');
+        }}
         autoCapitalize="none"
         autoCorrect={false}
       />
@@ -201,11 +242,15 @@ export default function LoginScreen() {
           style={[
             LoginScreenStyles.field,
             { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
+            loginErrors.password && localStyles.errorField,
           ]}
           placeholder="Enter your password"
           placeholderTextColor="gray"
           value={password}
-          onChangeText={setPassword}
+          onChangeText={(text) => {
+            setPassword(text);
+            clearLoginError('password');
+          }}
         />
         <TouchableOpacity
           onPress={() => setHidePassword(!hidePassword)}
@@ -292,18 +337,27 @@ export default function LoginScreen() {
               Reset Password
             </Text>
 
-            <Text style={LoginScreenStyles.label}>Registered Email or Username</Text>
+            <Text style={LoginScreenStyles.label}>
+              Registered Email or Username *
+            </Text>
             <TextInput
-              style={[LoginScreenStyles.field, { width: '100%', maxWidth: '100%' }]}
+              style={[
+                LoginScreenStyles.field,
+                { width: '100%', maxWidth: '100%' },
+                resetErrors.resetIdentifier && localStyles.errorField,
+              ]}
               placeholder="Enter email or username"
               placeholderTextColor="gray"
               value={resetIdentifier}
-              onChangeText={setResetIdentifier}
+              onChangeText={(text) => {
+                setResetIdentifier(text);
+                clearResetError('resetIdentifier');
+              }}
               autoCapitalize="none"
               autoCorrect={false}
             />
 
-            <Text style={LoginScreenStyles.label}>Backup Code</Text>
+            <Text style={LoginScreenStyles.label}>Backup Code *</Text>
             <View
               style={{
                 width: '100%',
@@ -316,11 +370,15 @@ export default function LoginScreen() {
                 style={[
                   LoginScreenStyles.field,
                   { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
+                  resetErrors.backupCodeInput && localStyles.errorField,
                 ]}
                 placeholder="Enter your backup code"
                 placeholderTextColor="gray"
                 value={backupCodeInput}
-                onChangeText={setBackupCodeInput}
+                onChangeText={(text) => {
+                  setBackupCodeInput(text);
+                  clearResetError('backupCodeInput');
+                }}
                 autoCapitalize="none"
               />
               <TouchableOpacity
@@ -338,7 +396,7 @@ export default function LoginScreen() {
               </TouchableOpacity>
             </View>
 
-            <Text style={LoginScreenStyles.label}>New Password</Text>
+            <Text style={LoginScreenStyles.label}>New Password *</Text>
             <View
               style={{
                 width: '100%',
@@ -351,11 +409,15 @@ export default function LoginScreen() {
                 style={[
                   LoginScreenStyles.field,
                   { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
+                  resetErrors.newPassword && localStyles.errorField,
                 ]}
                 placeholder="Enter new password"
                 placeholderTextColor="gray"
                 value={newPassword}
-                onChangeText={setNewPassword}
+                onChangeText={(text) => {
+                  setNewPassword(text);
+                  clearResetError('newPassword');
+                }}
                 autoCapitalize="none"
               />
               <TouchableOpacity
@@ -373,7 +435,7 @@ export default function LoginScreen() {
               </TouchableOpacity>
             </View>
 
-            <Text style={LoginScreenStyles.label}>Confirm New Password</Text>
+            <Text style={LoginScreenStyles.label}>Confirm New Password *</Text>
             <View
               style={{
                 width: '100%',
@@ -386,11 +448,15 @@ export default function LoginScreen() {
                 style={[
                   LoginScreenStyles.field,
                   { width: '100%', maxWidth: '100%', marginTop: 0, paddingRight: 44 },
+                  resetErrors.confirmNewPassword && localStyles.errorField,
                 ]}
                 placeholder="Confirm new password"
                 placeholderTextColor="gray"
                 value={confirmNewPassword}
-                onChangeText={setConfirmNewPassword}
+                onChangeText={(text) => {
+                  setConfirmNewPassword(text);
+                  clearResetError('confirmNewPassword');
+                }}
                 autoCapitalize="none"
               />
               <TouchableOpacity
@@ -425,9 +491,9 @@ export default function LoginScreen() {
 
             <TouchableOpacity
               onPress={() => setForgotModalVisible(false)}
-              style={{ marginTop: 12, alignItems: 'center', padding: 8 }}
+              style={{ marginTop: 12, alignItems: 'center', padding: 8,  backgroundColor: '#D62828' }}
             >
-              <Text style={{ color: '#CCCCCC' }}>Cancel</Text>
+              <Text style={LoginScreenStyles.buttonText}>Cancel</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -435,3 +501,11 @@ export default function LoginScreen() {
     </View>
   );
 }
+
+const localStyles = StyleSheet.create({
+  errorField: {
+    borderWidth: 2,
+    borderColor: '#D62828',
+    backgroundColor: '#FFF5F5',
+  },
+});

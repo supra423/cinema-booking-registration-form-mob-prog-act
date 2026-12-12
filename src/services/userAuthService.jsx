@@ -6,6 +6,21 @@ export const ACTIVE_USER_KEY = '@active_user';
 export const USERS_LIST_KEY = '@users_list';
 export const BOOKINGS_KEY = '@bookings';
 
+const AUTH_TIMEOUT_MS = 6000;
+
+function withTimeout(promise, ms = AUTH_TIMEOUT_MS, label = 'Request') {
+  let timerId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms.`));
+    }, ms);
+  });
+
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    clearTimeout(timerId);
+  });
+}
+
 export function safeParseJson(raw, fallback = null) {
   if (!raw || typeof raw !== 'string') return fallback;
   try {
@@ -61,6 +76,30 @@ export function normalizeDbUser(row, fallbackPassword = '') {
   };
 }
 
+async function findCachedUserByIdentifier(trimmed) {
+  const keysToCheck = [USERS_LIST_KEY, ADMIN_ACCOUNT_KEY, ACTIVE_USER_KEY];
+  const entries = await AsyncStorage.multiGet(keysToCheck);
+  const candidates = [];
+
+  for (const [, raw] of entries) {
+    const parsed = safeParseJson(raw, null);
+    if (Array.isArray(parsed)) {
+      candidates.push(...parsed);
+    } else if (parsed && typeof parsed === 'object') {
+      candidates.push(parsed);
+    }
+  }
+
+  return (
+    candidates.find(
+      (u) =>
+        String(u?.email || '').trim().toLowerCase() === trimmed ||
+        String(u?.username || '').trim().toLowerCase() === trimmed ||
+        String(u?.name || '').trim().toLowerCase() === trimmed
+    ) || null
+  );
+}
+
 async function syncLocalUsersCache(normalizedUser) {
   if (!normalizedUser) return;
   try {
@@ -84,41 +123,60 @@ async function syncLocalUsersCache(normalizedUser) {
   }
 }
 
+export async function fetchAllSupabaseUsersCount() {
+  if (!supabase) return null;
+
+  const { count, error } = await withTimeout(
+    supabase.from('users').select('*', { count: 'exact', head: true }),
+    AUTH_TIMEOUT_MS,
+    'Users count lookup'
+  );
+
+  if (error) throw error;
+  return typeof count === 'number' ? count : null;
+}
+
 export async function findUserByIdentifier(identifier) {
   const trimmed = String(identifier || '').trim().toLowerCase();
   if (!trimmed) return null;
 
   if (!supabase) {
-    const raw = await AsyncStorage.getItem(USERS_LIST_KEY);
-    const list = safeParseJson(raw, []);
-    if (!Array.isArray(list)) return null;
-    return (
-      list.find(
-        (u) =>
-          String(u?.email || '').trim().toLowerCase() === trimmed ||
-          String(u?.username || '').trim().toLowerCase() === trimmed ||
-          String(u?.name || '').trim().toLowerCase() === trimmed
-      ) || null
-    );
+    return findCachedUserByIdentifier(trimmed);
   }
 
-  const byEmail = await supabase
-    .from('users')
-    .select('*')
-    .eq('email', trimmed)
-    .maybeSingle();
+  try {
+    const query = trimmed.includes('@')
+      ? supabase.from('users').select('*').eq('email', trimmed).maybeSingle()
+      : supabase
+          .from('users')
+          .select('*')
+          .or(`email.eq.${trimmed},username.ilike.${trimmed}`)
+          .limit(1)
+          .maybeSingle();
 
-  if (byEmail.error) throw byEmail.error;
-  if (byEmail.data) return byEmail.data;
+    const { data, error } = await withTimeout(
+      query,
+      AUTH_TIMEOUT_MS,
+      'User lookup'
+    );
 
-  const byUsername = await supabase
-    .from('users')
-    .select('*')
-    .ilike('username', trimmed)
-    .maybeSingle();
-
-  if (byUsername.error) throw byUsername.error;
-  return byUsername.data || null;
+    if (error) throw error;
+    return data || null;
+  } catch (err) {
+    const cached = await findCachedUserByIdentifier(trimmed);
+    if (cached) {
+      return {
+        ...cached,
+        id: cached.id ?? cached.userId,
+        password_hash: cached.password_hash ?? cached.password ?? '',
+        backup_pass_hash:
+          cached.backup_pass_hash ?? cached.backupPassword ?? '',
+        favorite_category: cached.favorite_category ?? cached.favoriteCategory,
+        profile_pic: cached.profile_pic ?? cached.profilePic ?? '',
+      };
+    }
+    throw err;
+  }
 }
 
 export async function signInWithSupabase({
@@ -150,12 +208,18 @@ export async function signInWithSupabase({
   }
 
   const sessionUser = normalizeDbUser(row, password);
-  await AsyncStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(sessionUser));
-  await syncLocalUsersCache(sessionUser);
+  const storageWrites = [
+    AsyncStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(sessionUser)),
+    syncLocalUsersCache(sessionUser),
+  ];
 
   if (sessionUser.role === 'admin') {
-    await AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(sessionUser));
+    storageWrites.push(
+      AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(sessionUser))
+    );
   }
+
+  await Promise.all(storageWrites);
 
   return { ok: true, user: sessionUser };
 }
@@ -185,27 +249,40 @@ export async function resetPasswordViaBackupCode({
     return { ok: false, message: 'Supabase client is not configured.' };
   }
 
-  const { data: updatedRow, error } = await supabase
-    .from('users')
-    .update({ password_hash: newPassword })
-    .eq('id', row.id)
-    .select('*')
-    .single();
+  const { data: updatedRow, error } = await withTimeout(
+    supabase
+      .from('users')
+      .update({ password_hash: newPassword })
+      .eq('id', row.id)
+      .select('*')
+      .single(),
+    AUTH_TIMEOUT_MS,
+    'Password reset'
+  );
 
   if (error) throw error;
 
   const updatedUser = normalizeDbUser(updatedRow, newPassword);
-  await syncLocalUsersCache(updatedUser);
+  const storageWrites = [syncLocalUsersCache(updatedUser)];
 
   const activeRaw = await AsyncStorage.getItem(ACTIVE_USER_KEY);
   const activeParsed = safeParseJson(activeRaw, null);
-  if (activeParsed && String(activeParsed?.userId || activeParsed?.id) === String(row.id)) {
-    await AsyncStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(updatedUser));
+  if (
+    activeParsed &&
+    String(activeParsed?.userId || activeParsed?.id) === String(row.id)
+  ) {
+    storageWrites.push(
+      AsyncStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(updatedUser))
+    );
   }
 
   if (updatedUser.role === 'admin') {
-    await AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(updatedUser));
+    storageWrites.push(
+      AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(updatedUser))
+    );
   }
+
+  await Promise.all(storageWrites);
 
   return { ok: true, user: updatedUser };
 }
@@ -222,11 +299,15 @@ export async function changeUserPassword({
   const dbRow =
     supabase && currentUser.id
       ? (
-          await supabase
-            .from('users')
-            .select('*')
-            .eq('id', currentUser.id)
-            .maybeSingle()
+          await withTimeout(
+            supabase
+              .from('users')
+              .select('*')
+              .eq('id', currentUser.id)
+              .maybeSingle(),
+            AUTH_TIMEOUT_MS,
+            'User verification'
+          )
         ).data
       : await findUserByIdentifier(currentUser.email || currentUser.username);
 
@@ -240,22 +321,32 @@ export async function changeUserPassword({
   }
 
   const targetId = dbRow?.id ?? currentUser.id;
-  const { data: updatedRow, error } = await supabase
-    .from('users')
-    .update({ password_hash: newPassword })
-    .eq('id', targetId)
-    .select('*')
-    .single();
+  const { data: updatedRow, error } = await withTimeout(
+    supabase
+      .from('users')
+      .update({ password_hash: newPassword })
+      .eq('id', targetId)
+      .select('*')
+      .single(),
+    AUTH_TIMEOUT_MS,
+    'Password update'
+  );
 
   if (error) throw error;
 
   const updatedUser = normalizeDbUser(updatedRow, newPassword);
-  await AsyncStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(updatedUser));
-  await syncLocalUsersCache(updatedUser);
+  const storageWrites = [
+    AsyncStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(updatedUser)),
+    syncLocalUsersCache(updatedUser),
+  ];
 
   if (updatedUser.role === 'admin') {
-    await AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(updatedUser));
+    storageWrites.push(
+      AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(updatedUser))
+    );
   }
+
+  await Promise.all(storageWrites);
 
   return { ok: true, user: updatedUser };
 }
@@ -279,15 +370,25 @@ export async function updateUserProfile({
   const previousEmail = String(currentUser?.email || '').trim().toLowerCase();
 
   if (normalizedEmail && normalizedEmail !== previousEmail) {
-    const { data: existingEmailRow, error: dupError } = await supabase
-      .from('users')
-      .select('id')
-      .eq('email', normalizedEmail)
-      .maybeSingle();
+    const { data: existingEmailRow, error: dupError } = await withTimeout(
+      supabase
+        .from('users')
+        .select('id')
+        .eq('email', normalizedEmail)
+        .maybeSingle(),
+      AUTH_TIMEOUT_MS,
+      'Email availability check'
+    );
 
     if (dupError) throw dupError;
-    if (existingEmailRow && String(existingEmailRow.id) !== String(currentUser?.id || '')) {
-      return { ok: false, message: 'An account with this email already exists.' };
+    if (
+      existingEmailRow &&
+      String(existingEmailRow.id) !== String(currentUser?.id || '')
+    ) {
+      return {
+        ok: false,
+        message: 'An account with this email already exists.',
+      };
     }
   }
 
@@ -317,36 +418,47 @@ export async function updateUserProfile({
     ...(profilePicUrl ? { profile_pic: profilePicUrl } : {}),
   };
 
-  // Check if this user already exists in public.users (local-only users like Damian won't yet)
   let existingDbRow = null;
   if (currentUser?.id && !String(currentUser.id).startsWith('user-')) {
-    const { data, error } = await supabase
-      .from('users')
-      .select('*')
-      .eq('id', currentUser.id)
-      .maybeSingle();
+    const { data, error } = await withTimeout(
+      supabase
+        .from('users')
+        .select('*')
+        .eq('id', currentUser.id)
+        .maybeSingle(),
+      AUTH_TIMEOUT_MS,
+      'Profile lookup'
+    );
     if (error) throw error;
     existingDbRow = data;
   }
 
   if (!existingDbRow && previousEmail) {
-    const { data, error } = await supabase
-      .from('users')
-      .select('*')
-      .eq('email', previousEmail)
-      .maybeSingle();
+    const { data, error } = await withTimeout(
+      supabase
+        .from('users')
+        .select('*')
+        .eq('email', previousEmail)
+        .maybeSingle(),
+      AUTH_TIMEOUT_MS,
+      'Profile email lookup'
+    );
     if (error) throw error;
     existingDbRow = data;
   }
 
   let savedRow;
   if (existingDbRow) {
-    const { data: updatedRow, error } = await supabase
-      .from('users')
-      .update(profileFields)
-      .eq('id', existingDbRow.id)
-      .select('*')
-      .single();
+    const { data: updatedRow, error } = await withTimeout(
+      supabase
+        .from('users')
+        .update(profileFields)
+        .eq('id', existingDbRow.id)
+        .select('*')
+        .single(),
+      AUTH_TIMEOUT_MS,
+      'Profile update'
+    );
     if (error) throw error;
     savedRow = updatedRow;
   } else {
@@ -364,11 +476,15 @@ export async function updateUserProfile({
       ...(profilePicUrl ? { profile_pic: profilePicUrl } : {}),
     };
 
-    const { data: insertedRow, error } = await supabase
-      .from('users')
-      .insert([insertPayload])
-      .select('*')
-      .single();
+    const { data: insertedRow, error } = await withTimeout(
+      supabase
+        .from('users')
+        .insert([insertPayload])
+        .select('*')
+        .single(),
+      AUTH_TIMEOUT_MS,
+      'Profile creation'
+    );
     if (error) throw error;
     savedRow = insertedRow;
   }
@@ -377,11 +493,16 @@ export async function updateUserProfile({
     savedRow,
     password || currentUser?.password || ''
   );
-  await AsyncStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(updatedUser));
-  await syncLocalUsersCache(updatedUser);
+
+  const storageWrites = [
+    AsyncStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(updatedUser)),
+    syncLocalUsersCache(updatedUser),
+  ];
 
   if (updatedUser.role === 'admin') {
-    await AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(updatedUser));
+    storageWrites.push(
+      AsyncStorage.setItem(ADMIN_ACCOUNT_KEY, JSON.stringify(updatedUser))
+    );
   }
 
   if (normalizedEmail && previousEmail && normalizedEmail !== previousEmail) {
@@ -393,9 +514,13 @@ export async function updateUserProfile({
           ? { ...booking, userEmail: normalizedEmail, userId: updatedUser.userId }
           : booking
       );
-      await AsyncStorage.setItem(BOOKINGS_KEY, JSON.stringify(migrated));
+      storageWrites.push(
+        AsyncStorage.setItem(BOOKINGS_KEY, JSON.stringify(migrated))
+      );
     }
   }
+
+  await Promise.all(storageWrites);
 
   return { ok: true, user: updatedUser };
 }
@@ -405,20 +530,35 @@ export async function deleteUserAccount(targetUser) {
 
   if (supabase) {
     if (targetUser.id) {
-      const { error } = await supabase.from('users').delete().eq('id', targetUser.id);
+      const { error } = await withTimeout(
+        supabase.from('users').delete().eq('id', targetUser.id),
+        AUTH_TIMEOUT_MS,
+        'Account deletion'
+      );
       if (error) throw error;
     } else if (targetUser.email) {
-      const { error } = await supabase
-        .from('users')
-        .delete()
-        .eq('email', String(targetUser.email).trim().toLowerCase());
+      const { error } = await withTimeout(
+        supabase
+          .from('users')
+          .delete()
+          .eq('email', String(targetUser.email).trim().toLowerCase()),
+        AUTH_TIMEOUT_MS,
+        'Account deletion'
+      );
       if (error) throw error;
     }
   }
 
   const targetEmail = String(targetUser.email || '').trim().toLowerCase();
-  const rawUsers = await AsyncStorage.getItem(USERS_LIST_KEY);
-  const users = safeParseJson(rawUsers, []);
+  const [rawUsers, rawBookings] = await AsyncStorage.multiGet([
+    USERS_LIST_KEY,
+    BOOKINGS_KEY,
+  ]);
+
+  const users = safeParseJson(rawUsers?.[1], []);
+  const bookings = safeParseJson(rawBookings?.[1], []);
+  const cleanupWrites = [AsyncStorage.removeItem(ACTIVE_USER_KEY)];
+
   if (Array.isArray(users)) {
     const remaining = users.filter((item) => {
       if (targetUser.userId && item?.userId) {
@@ -426,21 +566,25 @@ export async function deleteUserAccount(targetUser) {
       }
       return String(item?.email || '').trim().toLowerCase() !== targetEmail;
     });
-    await AsyncStorage.setItem(USERS_LIST_KEY, JSON.stringify(remaining));
+    cleanupWrites.push(
+      AsyncStorage.setItem(USERS_LIST_KEY, JSON.stringify(remaining))
+    );
   }
 
-  const rawBookings = await AsyncStorage.getItem(BOOKINGS_KEY);
-  const bookings = safeParseJson(rawBookings, []);
   if (Array.isArray(bookings)) {
     const remainingBookings = bookings.filter((booking) => {
       if (targetUser.userId && booking?.userId) {
         return String(booking.userId) !== String(targetUser.userId);
       }
-      const bookingEmail = String(booking?.userEmail || '').trim().toLowerCase();
+      const bookingEmail = String(booking?.userEmail || '')
+        .trim()
+        .toLowerCase();
       return !(targetEmail && bookingEmail === targetEmail);
     });
-    await AsyncStorage.setItem(BOOKINGS_KEY, JSON.stringify(remainingBookings));
+    cleanupWrites.push(
+      AsyncStorage.setItem(BOOKINGS_KEY, JSON.stringify(remainingBookings))
+    );
   }
 
-  await AsyncStorage.removeItem(ACTIVE_USER_KEY);
+  await Promise.all(cleanupWrites);
 }
