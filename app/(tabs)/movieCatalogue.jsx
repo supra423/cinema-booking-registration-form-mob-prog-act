@@ -8,6 +8,7 @@ import {
     StyleSheet,
     Text,
     TextInput,
+    useWindowDimensions,
     View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -16,6 +17,8 @@ import { fetchMoviesFromApi, loadMovies, saveMovies } from '../../src/services/m
 
 const SMART_FILTERS = ['All', 'Popular', 'Top Rated', 'Recent'];
 const FALLBACK_POSTER = require('../../assets/dummy-img.png');
+const HORIZONTAL_PADDING = 16;
+const COLUMN_GAP = 14;
 
 function isBareImageBaseUrl(url) {
     if (!url || typeof url !== 'string') return true;
@@ -61,10 +64,18 @@ function extractReleaseYear(releaseDate) {
 
 export default function MovieCatalogue() {
     const router = useRouter();
+    const { width } = useWindowDimensions();
     const [movies, setMovies] = useState([]);
     const [searchQuery, setSearchQuery] = useState('');
     const [category, setCategory] = useState('All');
     const [loading, setLoading] = useState(true);
+
+    const cardWidth = useMemo(() => {
+        const innerWidth = Math.max(width - HORIZONTAL_PADDING * 2 - COLUMN_GAP, 120);
+        return Math.floor(innerWidth / 2);
+    }, [width]);
+
+    const posterHeight = useMemo(() => Math.round(cardWidth * 1.5), [cardWidth]);
 
     useFocusEffect(
         useCallback(() => {
@@ -263,8 +274,15 @@ export default function MovieCatalogue() {
                         <Text style={styles.emptyText}>No movies match your search.</Text>
                     )}
                     renderItem={({ item }) => (
-                        <Pressable style={styles.card} onPress={() => openMovie(item)}>
-                            <Image source={resolvePosterSource(item?.poster)} style={styles.poster} />
+                        <Pressable
+                            style={[styles.card, { width: cardWidth }]}
+                            onPress={() => openMovie(item)}
+                        >
+                            <Image
+                                source={resolvePosterSource(item?.poster)}
+                                style={[styles.poster, { width: cardWidth, height: posterHeight }]}
+                                resizeMode="cover"
+                            />
                             <Text style={styles.movieTitle} numberOfLines={2}>{item?.title}</Text>
                             <Text style={styles.movieMeta} numberOfLines={1}>
                                 {item?.releaseDate || 'TBA'} | Rating {item?.apiData?.vote_average ?? item?.rating ?? 'N/A'}
@@ -278,7 +296,7 @@ export default function MovieCatalogue() {
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: '#101010', paddingTop: 16, paddingHorizontal: 16 },
+    container: { flex: 1, backgroundColor: '#101010', paddingTop: 16, paddingHorizontal: HORIZONTAL_PADDING },
     title: { color: '#fff', fontSize: 28, fontWeight: '700', marginTop: 8 },
     subtitle: { color: '#aaa', fontSize: 14, marginTop: 6, marginBottom: 16 },
     search: { backgroundColor: '#fff', borderRadius: 6, color: '#111', padding: 12 },
@@ -311,10 +329,10 @@ const styles = StyleSheet.create({
         color: '#FFFFFF',
     },
     movieListContainer: { flex: 1, minHeight: 0 },
-    movieList: { gap: 14, paddingBottom: 120 },
-    column: { gap: 14 },
-    card: { flex: 1, backgroundColor: '#1A1A1A', borderRadius: 6, overflow: 'hidden', paddingBottom: 10 },
-    poster: { width: '100%', aspectRatio: 2 / 3, backgroundColor: '#292929' },
+    movieList: { gap: COLUMN_GAP, paddingBottom: 120 },
+    column: { justifyContent: 'space-between', gap: COLUMN_GAP },
+    card: { backgroundColor: '#1A1A1A', borderRadius: 6, overflow: 'hidden', paddingBottom: 10 },
+    poster: { resizeMode: 'cover', backgroundColor: '#292929' },
     movieTitle: { color: '#fff', fontSize: 15, fontWeight: '700', marginHorizontal: 10, marginTop: 9 },
     movieMeta: { color: '#aaa', fontSize: 11, marginHorizontal: 10, marginTop: 5 },
     centerContent: { alignItems: 'center', flex: 1, justifyContent: 'center' },

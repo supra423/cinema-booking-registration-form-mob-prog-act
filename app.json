@@ -42,7 +42,8 @@
           "image": "./assets/SILVER-BEAVERS-LOGO.png",
           "imageWidth": 250
         }
-      ]
+      ],
+      "@react-native-community/datetimepicker"
     ],
     "extra": {
       "router": {

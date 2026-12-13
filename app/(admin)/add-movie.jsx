@@ -18,7 +18,6 @@ import { RegisterScreenStyles } from '../../src/Styles';
 import RuntimeClockPicker from '../../src/components/RuntimeClock';
 
 const DEFAULT_POSTER = require('../../assets/dummy-img.png');
-
 const MTRCB_RATINGS = ['G', 'PG', 'R-13', 'R-16', 'R-18'];
 
 const MOVIE_CATEGORIES = [
@@ -44,26 +43,31 @@ const MOVIE_CATEGORIES = [
 export default function AddMovieScreen() {
   const [movies, setMovies] = useState([]);
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('Action');
+  const [category, setCategory] = useState('');
   const [rating, setRating] = useState('PG');
-  const [ticketPrice, setTicketPrice] = useState('250');
-  const [popularity, setPopularity] = useState('0');
-  const [voteAverage, setVoteAverage] = useState('0');
+  const [ticketPrice, setTicketPrice] = useState('');
+  const [popularity, setPopularity] = useState('');
+  const [voteAverage, setVoteAverage] = useState('');
   const [castInput, setCastInput] = useState('');
   const [runtime, setRuntime] = useState('2h 00m');
   const [posterUri, setPosterUri] = useState('');
   const [posterFailed, setPosterFailed] = useState(false);
   const [synopsis, setSynopsis] = useState('');
+  const [errors, setErrors] = useState({});
 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isRatingDropdownOpen, setIsRatingDropdownOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('Action');
+  const [searchQuery, setSearchQuery] = useState('');
 
   useFocusEffect(
     useCallback(() => {
-      loadMovies().then((list) => setMovies(list || []));
+      loadMovies().then((list) => setMovies(Array.isArray(list) ? list : []));
     }, [])
   );
+
+  const clearError = (field) => {
+    setErrors((prev) => (prev[field] ? { ...prev, [field]: false } : prev));
+  };
 
   const filteredCategories = MOVIE_CATEGORIES.filter((item) =>
     item.toLowerCase().includes(searchQuery.toLowerCase().trim())
@@ -72,6 +76,7 @@ export default function AddMovieScreen() {
   const handleCategorySearch = (text) => {
     setSearchQuery(text);
     setCategory(text);
+    clearError('category');
     setIsRatingDropdownOpen(false);
     if (!isDropdownOpen) setIsDropdownOpen(true);
   };
@@ -79,6 +84,7 @@ export default function AddMovieScreen() {
   const handleSelectCategory = (selectedCategory) => {
     setCategory(selectedCategory);
     setSearchQuery(selectedCategory);
+    clearError('category');
     setIsDropdownOpen(false);
   };
 
@@ -108,6 +114,7 @@ export default function AddMovieScreen() {
       if (!result.canceled && result.assets?.[0]?.uri) {
         setPosterFailed(false);
         setPosterUri(result.assets[0].uri);
+        clearError('posterUri');
       }
     } catch (error) {
       Alert.alert(
@@ -120,6 +127,7 @@ export default function AddMovieScreen() {
   const handlePosterInputChange = (text) => {
     setPosterFailed(false);
     setPosterUri(text);
+    clearError('posterUri');
   };
 
   const trimmedPoster = posterUri.trim();
@@ -131,8 +139,52 @@ export default function AddMovieScreen() {
     setIsRatingDropdownOpen(false);
 
     const trimmedTitle = title.trim();
-    if (!trimmedTitle) {
-      Alert.alert('Failed to Add Movie', 'Please enter a movie title.');
+    const trimmedPrice = ticketPrice.trim();
+    const parsedPrice = Number(trimmedPrice);
+    const trimmedPopularity = popularity.trim();
+    const parsedPopularity = Number(trimmedPopularity);
+    const trimmedVoteAverage = voteAverage.trim();
+    const parsedVoteAverage = Number(trimmedVoteAverage);
+    const finalCategory = (category || searchQuery).trim();
+    const trimmedCast = castInput.trim();
+    const parsedCast = trimmedCast
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean);
+    const trimmedSynopsis = synopsis.trim();
+
+    const nextErrors = {};
+    if (trimmedPoster && posterFailed) nextErrors.posterUri = true;
+    if (!trimmedTitle) nextErrors.title = true;
+    if (!finalCategory) nextErrors.category = true;
+    if (!trimmedPrice || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      nextErrors.ticketPrice = true;
+    }
+    if (
+      !trimmedPopularity ||
+      !Number.isFinite(parsedPopularity) ||
+      parsedPopularity < 0
+    ) {
+      nextErrors.popularity = true;
+    }
+    if (
+      !trimmedVoteAverage ||
+      !Number.isFinite(parsedVoteAverage) ||
+      parsedVoteAverage < 0 ||
+      parsedVoteAverage > 10
+    ) {
+      nextErrors.voteAverage = true;
+    }
+    if (!trimmedCast || parsedCast.length === 0) nextErrors.castInput = true;
+    if (!trimmedSynopsis) nextErrors.synopsis = true;
+
+    setErrors(nextErrors);
+
+    if (Object.keys(nextErrors).length > 0) {
+      Alert.alert(
+        'Missing or Invalid Fields',
+        'Please fill out all highlighted red text inputs with valid values before creating a movie.'
+      );
       return;
     }
 
@@ -142,6 +194,7 @@ export default function AddMovieScreen() {
     );
 
     if (isDuplicate) {
+      setErrors((prev) => ({ ...prev, title: true }));
       Alert.alert(
         'Failed to Add Movie',
         `"${trimmedTitle}" already exists in the movie list.`
@@ -149,46 +202,9 @@ export default function AddMovieScreen() {
       return;
     }
 
-    const parsedPrice = Number(ticketPrice);
-    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-      Alert.alert(
-        'Failed to Add Movie',
-        'Please enter a valid ticket price greater than 0.'
-      );
-      return;
-    }
-
-    const trimmedPopularity = popularity.trim();
-    const parsedPopularity = trimmedPopularity === '' ? 0 : Number(trimmedPopularity);
-    if (!Number.isFinite(parsedPopularity) || parsedPopularity < 0) {
-      Alert.alert(
-        'Failed to Add Movie',
-        'Please enter a valid non-negative popularity number.'
-      );
-      return;
-    }
-
-    const trimmedVoteAverage = voteAverage.trim();
-    const parsedVoteAverage = trimmedVoteAverage === '' ? 0 : Number(trimmedVoteAverage);
-    if (!Number.isFinite(parsedVoteAverage) || parsedVoteAverage < 0 || parsedVoteAverage > 10) {
-      Alert.alert(
-        'Failed to Add Movie',
-        'Please enter a valid vote average between 0 and 10.'
-      );
-      return;
-    }
-
-    const parsedCast = castInput
-      .split(',')
-      .map((name) => name.trim())
-      .filter(Boolean);
-
-    const finalCategory = (category || searchQuery).trim() || 'Action';
     const finalRating = MTRCB_RATINGS.includes(rating) ? rating : 'PG';
     const nowIso = new Date().toISOString();
-
-    const finalPosterValue =
-      trimmedPoster && !posterFailed ? trimmedPoster : DEFAULT_POSTER;
+    const hasCustomPoster = Boolean(trimmedPoster && !posterFailed);
 
     const newMovie = {
       movieId: String(Date.now()),
@@ -201,10 +217,10 @@ export default function AddMovieScreen() {
       showSchedule: nowIso,
       releaseDate: nowIso.slice(0, 10),
       runtime: runtime.trim() || '2h 00m',
-      synopsis: synopsis.trim() || 'Added from local Admin dashboard.',
+      synopsis: trimmedSynopsis,
       cast: parsedCast,
-      poster: finalPosterValue,
-      posterUrl: trimmedPoster && !posterFailed ? trimmedPoster : '',
+      poster: hasCustomPoster ? trimmedPoster : DEFAULT_POSTER,
+      posterUrl: hasCustomPoster ? trimmedPoster : '',
     };
 
     try {
@@ -213,17 +229,18 @@ export default function AddMovieScreen() {
       setMovies(updated);
 
       setTitle('');
-      setCategory('Action');
-      setSearchQuery('Action');
+      setCategory('');
+      setSearchQuery('');
       setRating('PG');
-      setTicketPrice('250');
-      setPopularity('0');
-      setVoteAverage('0');
+      setTicketPrice('');
+      setPopularity('');
+      setVoteAverage('');
       setCastInput('');
       setRuntime('2h 00m');
       setPosterUri('');
       setPosterFailed(false);
       setSynopsis('');
+      setErrors({});
 
       Alert.alert(
         'Movie Added Successfully',
@@ -237,7 +254,6 @@ export default function AddMovieScreen() {
         ]
       );
     } catch (error) {
-      console.error('Error adding movie:', error);
       Alert.alert(
         'Failed to Add Movie',
         error?.message || 'An unexpected error occurred while saving the movie.'
@@ -257,14 +273,16 @@ export default function AddMovieScreen() {
         </Text>
 
         <View style={styles.form}>
-          {/* Poster Preview (same { uri } + dummy-img.png fallback style as Profile) */}
           <View style={styles.posterPreviewWrap}>
             <Image
               source={resolvedImageSource}
               style={styles.posterPreview}
               resizeMode="cover"
               onError={() => {
-                if (trimmedPoster) setPosterFailed(true);
+                if (trimmedPoster) {
+                  setPosterFailed(true);
+                  setErrors((prev) => ({ ...prev, posterUri: true }));
+                }
               }}
             />
             <Text style={styles.posterHint}>
@@ -277,8 +295,12 @@ export default function AddMovieScreen() {
           <Text style={styles.label}>Movie Poster (Image URL or Device)</Text>
           <View style={styles.rowInputs}>
             <TextInput
-              style={[styles.input, { flex: 1 }]}
-              placeholder="Paste image URL or pick photo"
+              style={[
+                styles.input,
+                { flex: 1 },
+                errors.posterUri && styles.inputError,
+              ]}
+              placeholder="Paste image URL or pick photo (optional)"
               placeholderTextColor="#888"
               value={posterUri}
               onChangeText={handlePosterInputChange}
@@ -293,6 +315,7 @@ export default function AddMovieScreen() {
                 onPress={() => {
                   setPosterUri('');
                   setPosterFailed(false);
+                  clearError('posterUri');
                 }}
               >
                 <Text style={styles.btnText}>Clear</Text>
@@ -300,20 +323,23 @@ export default function AddMovieScreen() {
             ) : null}
           </View>
 
-          <Text style={styles.label}>Movie Title</Text>
+          <Text style={styles.label}>Movie Title *</Text>
           <TextInput
-            style={styles.input}
+            style={[styles.input, errors.title && styles.inputError]}
             placeholder="Enter movie title"
             placeholderTextColor="#888"
             value={title}
-            onChangeText={setTitle}
+            onChangeText={(t) => {
+              setTitle(t);
+              clearError('title');
+            }}
           />
 
-          <Text style={styles.label}>Category & MTRCB Rating</Text>
+          <Text style={styles.label}>Category & MTRCB Rating *</Text>
           <View style={styles.rowInputs}>
             <View style={{ flex: 1, zIndex: 1000 }}>
               <TextInput
-                style={styles.input}
+                style={[styles.input, errors.category && styles.inputError]}
                 placeholder="Type or select category"
                 placeholderTextColor="#888"
                 value={searchQuery}
@@ -325,7 +351,12 @@ export default function AddMovieScreen() {
               />
 
               {isDropdownOpen && (
-                <View style={[RegisterScreenStyles.dropdownContainer, styles.dropdownOverride]}>
+                <View
+                  style={[
+                    RegisterScreenStyles.dropdownContainer,
+                    styles.dropdownOverride,
+                  ]}
+                >
                   <ScrollView nestedScrollEnabled={true} style={{ maxHeight: 150 }}>
                     {filteredCategories.length > 0 ? (
                       filteredCategories.map((item, index) => (
@@ -340,7 +371,9 @@ export default function AddMovieScreen() {
                     ) : (
                       <TouchableOpacity
                         style={RegisterScreenStyles.dropdownItem}
-                        onPress={() => handleSelectCategory(`Others (${searchQuery})`)}
+                        onPress={() =>
+                          handleSelectCategory(`Others (${searchQuery})`)
+                        }
                       >
                         <Text style={RegisterScreenStyles.othersText}>
                           Others (Use: "{searchQuery}")
@@ -352,7 +385,6 @@ export default function AddMovieScreen() {
               )}
             </View>
 
-            {/* MTRCB Rating Dropdown */}
             <View style={{ width: 112, zIndex: 1100 }}>
               <TouchableOpacity
                 style={styles.ratingSelectBtn}
@@ -388,63 +420,82 @@ export default function AddMovieScreen() {
             </View>
           </View>
 
-          <Text style={styles.label}>Ticket Price (₱)</Text>
+          <Text style={styles.label}>Ticket Price (₱) *</Text>
           <TextInput
-            style={styles.input}
-            placeholder="250"
+            style={[styles.input, errors.ticketPrice && styles.inputError]}
+            placeholder="e.g. 250"
             placeholderTextColor="#888"
             keyboardType="numeric"
             value={ticketPrice}
-            onChangeText={setTicketPrice}
+            onChangeText={(t) => {
+              setTicketPrice(t);
+              clearError('ticketPrice');
+            }}
           />
 
-          <Text style={styles.label}>Popularity & Vote Average</Text>
+          <Text style={styles.label}>Popularity & Vote Average *</Text>
           <View style={styles.rowInputs}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.subLabel}>Popularity</Text>
+              <Text style={styles.subLabel}>Popularity *</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, errors.popularity && styles.inputError]}
                 placeholder="e.g. 85.5"
                 placeholderTextColor="#888"
                 keyboardType="decimal-pad"
                 value={popularity}
-                onChangeText={setPopularity}
+                onChangeText={(t) => {
+                  setPopularity(t);
+                  clearError('popularity');
+                }}
               />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.subLabel}>Vote Average (0–10)</Text>
+              <Text style={styles.subLabel}>Vote Average (0–10) *</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, errors.voteAverage && styles.inputError]}
                 placeholder="e.g. 8.2"
                 placeholderTextColor="#888"
                 keyboardType="decimal-pad"
                 value={voteAverage}
-                onChangeText={setVoteAverage}
+                onChangeText={(t) => {
+                  setVoteAverage(t);
+                  clearError('voteAverage');
+                }}
               />
             </View>
           </View>
 
-          <Text style={styles.label}>Cast List (comma-separated)</Text>
+          <Text style={styles.label}>Cast List (comma-separated) *</Text>
           <TextInput
-            style={styles.input}
+            style={[styles.input, errors.castInput && styles.inputError]}
             placeholder="e.g. Actor One, Actor Two, Actor Three"
             placeholderTextColor="#888"
             value={castInput}
-            onChangeText={setCastInput}
+            onChangeText={(t) => {
+              setCastInput(t);
+              clearError('castInput');
+            }}
           />
 
           <Text style={styles.label}>Running Time</Text>
           <RuntimeClockPicker value={runtime} onChange={setRuntime} />
 
-          <Text style={styles.label}>Synopsis</Text>
+          <Text style={styles.label}>Synopsis *</Text>
           <TextInput
-            style={[styles.input, styles.textArea]}
-            placeholder="Short movie description (optional)"
+            style={[
+              styles.input,
+              styles.textArea,
+              errors.synopsis && styles.inputError,
+            ]}
+            placeholder="Enter movie description"
             placeholderTextColor="#888"
             multiline
             numberOfLines={3}
             value={synopsis}
-            onChangeText={setSynopsis}
+            onChangeText={(t) => {
+              setSynopsis(t);
+              clearError('synopsis');
+            }}
           />
 
           <Pressable style={styles.submitBtn} onPress={handleCreateMovie}>
@@ -490,6 +541,16 @@ const styles = StyleSheet.create({
     color: '#111',
     padding: 10,
     borderRadius: 6,
+  },
+  inputError: {
+    borderWidth: 2,
+    borderColor: '#D62828',
+    backgroundColor: '#FFF5F5',
+    shadowColor: '#D62828',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.9,
+    shadowRadius: 8,
+    elevation: 8,
   },
   ratingSelectBtn: {
     backgroundColor: '#fff',

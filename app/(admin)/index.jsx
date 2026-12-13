@@ -14,8 +14,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect, router } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import {
   addDeletedMovieId,
@@ -31,7 +30,6 @@ import RuntimeClockPicker from '../../src/components/RuntimeClock';
 
 const PAGE_SIZE = 6;
 const DEFAULT_POSTER = require('../../assets/dummy-img.png');
-
 const MTRCB_RATINGS = ['G', 'PG', 'R-13', 'R-16', 'R-18'];
 
 const MOVIE_CATEGORIES = [
@@ -124,12 +122,18 @@ export default function AdminMovies() {
   const [castInput, setCastInput] = useState('');
   const [runtime, setRuntime] = useState('2h 00m');
   const [posterUri, setPosterUri] = useState('');
+  const [posterBase64, setPosterBase64] = useState(null);
   const [posterFailed, setPosterFailed] = useState(false);
   const [synopsis, setSynopsis] = useState('');
+  const [editErrors, setEditErrors] = useState({});
 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isRatingDropdownOpen, setIsRatingDropdownOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('Action');
+
+  const clearEditError = (field) => {
+    setEditErrors((prev) => (prev[field] ? { ...prev, [field]: false } : prev));
+  };
 
   const filteredCategories = MOVIE_CATEGORIES.filter((item) =>
     item.toLowerCase().includes(searchQuery.toLowerCase().trim())
@@ -146,10 +150,13 @@ export default function AdminMovies() {
   }, [movies, allMoviesPool, movieSearchQuery]);
 
   const hydrateRemainingTickets = useCallback(async (list) => {
+    const uniqueIds = Array.from(
+      new Set((list || []).map((m) => String(m?.movieId || '')).filter(Boolean))
+    );
     const entries = await Promise.all(
-      (list || []).map(async (m) => {
-        const rem = await getRemainingTicketsForMovie(m.movieId);
-        return [String(m.movieId), rem];
+      uniqueIds.map(async (id) => {
+        const rem = await getRemainingTicketsForMovie(id);
+        return [id, rem];
       })
     );
     setRemainingByMovie((prev) => ({
@@ -158,9 +165,8 @@ export default function AdminMovies() {
     }));
   }, []);
 
-  const loadAdminMovies = useCallback(
+   const loadAdminMovies = useCallback(
     async (targetPage = 1, isRefresh = false) => {
-      const safePage = Math.max(1, targetPage);
       if (isRefresh) {
         setRefreshing(true);
       } else {
@@ -168,59 +174,38 @@ export default function AdminMovies() {
       }
 
       try {
-        const [cachedMovies, apiPageMovies, deletedIds] = await Promise.all([
+        const [cachedMovies, deletedIds] = await Promise.all([
           loadMovies(),
-          fetchMoviesFromApi(safePage, PAGE_SIZE).catch(() => []),
           loadDeletedMovieIds(),
         ]);
 
-        const localList = (Array.isArray(cachedMovies) ? cachedMovies : []).filter(
-          (m) => !deletedIds.has(String(m.movieId))
-        );
-        const apiList = (Array.isArray(apiPageMovies) ? apiPageMovies : []).filter(
-          (m) => !deletedIds.has(String(m.movieId))
-        );
+        const uniqueMap = new Map();
+        for (const m of Array.isArray(cachedMovies) ? cachedMovies : []) {
+          const id = String(m?.movieId ?? '').trim();
+          if (!id || deletedIds.has(id) || uniqueMap.has(id)) continue;
+          uniqueMap.set(id, { ...m, movieId: id });
+        }
 
-        const localMap = new Map(localList.map((m) => [String(m.movieId), m]));
-        const apiIdSet = new Set(apiList.map((m) => String(m.movieId)));
+        const allUniquePool = Array.from(uniqueMap.values());
+        const totalPages = Math.max(1, Math.ceil(allUniquePool.length / PAGE_SIZE));
+        const safePage = Math.min(Math.max(1, targetPage), totalPages);
+        const startIdx = (safePage - 1) * PAGE_SIZE;
+        const pageSlice = allUniquePool.slice(startIdx, startIdx + PAGE_SIZE);
 
-        const mergedApiPage = apiList.map((apiMovie) => {
-          const existingLocal = localMap.get(String(apiMovie.movieId));
-          return existingLocal
-            ? {
-                ...apiMovie,
-                ...existingLocal,
-                ticketPrice:
-                  Number(existingLocal.ticketPrice) > 0
-                    ? Number(existingLocal.ticketPrice)
-                    : apiMovie.ticketPrice,
-              }
-            : apiMovie;
-        });
-
-        const combinedPool =
-          safePage === 1
-            ? [
-                ...localList.filter((m) => !apiIdSet.has(String(m.movieId))),
-                ...mergedApiPage,
-              ]
-            : mergedApiPage;
-
-        const pageSlice = combinedPool.slice(0, PAGE_SIZE);
         setPage(safePage);
         setMovies(pageSlice);
-        setAllMoviesPool(localList);
-        setHasNextPage(
-          apiPageMovies.length === PAGE_SIZE || combinedPool.length > PAGE_SIZE
-        );
-        await hydrateRemainingTickets([...pageSlice, ...localList]);
+        setAllMoviesPool(allUniquePool);
+        setHasNextPage(startIdx + PAGE_SIZE < allUniquePool.length);
+        await hydrateRemainingTickets(allUniquePool);
       } catch (error) {
         console.error('Error loading admin movies:', error);
         const cachedMovies = await loadMovies();
         const safeCached = Array.isArray(cachedMovies) ? cachedMovies : [];
         const slice = safeCached.slice(0, PAGE_SIZE);
+        setPage(1);
         setMovies(slice);
         setAllMoviesPool(safeCached);
+        setHasNextPage(safeCached.length > PAGE_SIZE);
         await hydrateRemainingTickets(safeCached);
       } finally {
         setLoading(false);
@@ -248,8 +233,10 @@ export default function AdminMovies() {
     setCastInput('');
     setRuntime('2h 00m');
     setPosterUri('');
+    setPosterBase64(null);
     setPosterFailed(false);
     setSynopsis('');
+    setEditErrors({});
     setIsDropdownOpen(false);
     setIsRatingDropdownOpen(false);
   }, []);
@@ -257,6 +244,7 @@ export default function AdminMovies() {
   const handleCategorySearch = (text) => {
     setSearchQuery(text);
     setCategory(text);
+    clearEditError('category');
     setIsRatingDropdownOpen(false);
     if (!isDropdownOpen) setIsDropdownOpen(true);
   };
@@ -264,6 +252,7 @@ export default function AdminMovies() {
   const handleSelectCategory = (selectedCategory) => {
     setCategory(selectedCategory);
     setSearchQuery(selectedCategory);
+    clearEditError('category');
     setIsDropdownOpen(false);
   };
 
@@ -288,11 +277,13 @@ export default function AdminMovies() {
         allowsEditing: true,
         aspect: [2, 3],
         quality: 0.8,
+        base64: true,
       });
 
       if (!result.canceled && result.assets?.[0]?.uri) {
         setPosterFailed(false);
         setPosterUri(result.assets[0].uri);
+        setPosterBase64(result.assets[0].base64 || null);
       }
     } catch (error) {
       Alert.alert(
@@ -305,6 +296,7 @@ export default function AdminMovies() {
   const handlePosterInputChange = (text) => {
     setPosterFailed(false);
     setPosterUri(text);
+    setPosterBase64(null);
   };
 
   const handleStartEdit = useCallback((movie) => {
@@ -336,8 +328,10 @@ export default function AdminMovies() {
     setCastInput(existingCast.join(', '));
     setRuntime(movie.runtime || '2h 00m');
     setPosterUri(extractPosterString(movie));
+    setPosterBase64(null);
     setPosterFailed(false);
     setSynopsis(movie.synopsis || '');
+    setEditErrors({});
     setIsDropdownOpen(false);
     setIsRatingDropdownOpen(false);
   }, []);
@@ -349,19 +343,55 @@ export default function AdminMovies() {
     setIsRatingDropdownOpen(false);
 
     const trimmedTitle = title.trim();
+    const finalCategory = (category || searchQuery).trim();
+    const parsedPrice = Number(ticketPrice);
+    const trimmedPopularity = popularity.trim();
+    const parsedPopularity =
+      trimmedPopularity === '' ? 0 : Number(trimmedPopularity);
+    const trimmedVoteAverage = voteAverage.trim();
+    const parsedVoteAverage =
+      trimmedVoteAverage === '' ? 0 : Number(trimmedVoteAverage);
+
+    const nextErrors = {};
+    if (!trimmedTitle) nextErrors.title = true;
+    if (!finalCategory) nextErrors.category = true;
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      nextErrors.ticketPrice = true;
+    }
+    if (!Number.isFinite(parsedPopularity) || parsedPopularity < 0) {
+      nextErrors.popularity = true;
+    }
+    if (
+      !Number.isFinite(parsedVoteAverage) ||
+      parsedVoteAverage < 0 ||
+      parsedVoteAverage > 10
+    ) {
+      nextErrors.voteAverage = true;
+    }
+
+    setEditErrors(nextErrors);
+
     if (!trimmedTitle) {
       Alert.alert('Missing title', 'Please enter a movie title.');
       return;
     }
 
+    if (!finalCategory) {
+      Alert.alert('Missing category', 'Please select or enter a movie category.');
+      return;
+    }
+
+    const allStored = await loadMovies();
     const normalizedTitle = trimmedTitle.toLowerCase();
-    const isDuplicate = movies.some(
+
+    const isDuplicate = allStored.some(
       (m) =>
         m.title?.trim().toLowerCase() === normalizedTitle &&
         String(m.movieId) !== String(editingMovieId)
     );
 
     if (isDuplicate) {
+      setEditErrors((prev) => ({ ...prev, title: true }));
       Alert.alert(
         'Duplicate Movie',
         `"${trimmedTitle}" already exists in the movie list.`
@@ -369,8 +399,7 @@ export default function AdminMovies() {
       return;
     }
 
-    const parsedPrice = Number(ticketPrice);
-    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+    if (nextErrors.ticketPrice) {
       Alert.alert(
         'Invalid Price',
         'Please enter a valid ticket price greater than 0.'
@@ -378,10 +407,7 @@ export default function AdminMovies() {
       return;
     }
 
-    const trimmedPopularity = popularity.trim();
-    const parsedPopularity =
-      trimmedPopularity === '' ? 0 : Number(trimmedPopularity);
-    if (!Number.isFinite(parsedPopularity) || parsedPopularity < 0) {
+    if (nextErrors.popularity) {
       Alert.alert(
         'Invalid Popularity',
         'Please enter a valid non-negative popularity number.'
@@ -389,14 +415,7 @@ export default function AdminMovies() {
       return;
     }
 
-    const trimmedVoteAverage = voteAverage.trim();
-    const parsedVoteAverage =
-      trimmedVoteAverage === '' ? 0 : Number(trimmedVoteAverage);
-    if (
-      !Number.isFinite(parsedVoteAverage) ||
-      parsedVoteAverage < 0 ||
-      parsedVoteAverage > 10
-    ) {
+    if (nextErrors.voteAverage) {
       Alert.alert(
         'Invalid Vote Average',
         'Please enter a valid vote average between 0 and 10.'
@@ -409,7 +428,6 @@ export default function AdminMovies() {
       .map((name) => name.trim())
       .filter(Boolean);
 
-    const finalCategory = (category || searchQuery).trim() || 'Action';
     const finalRating = rating.trim() || 'PG';
     const trimmedPoster = posterUri.trim();
     const hasCustomPoster = Boolean(trimmedPoster && !posterFailed);
@@ -417,7 +435,6 @@ export default function AdminMovies() {
     try {
       await removeDeletedMovieId(editingMovieId);
 
-      const allStored = await loadMovies();
       const targetExists = allStored.some(
         (m) => String(m.movieId) === String(editingMovieId)
       );
@@ -480,7 +497,11 @@ export default function AdminMovies() {
         ];
       }
 
-      await saveMovies(updated);
+      await saveMovies(updated, {
+        posterBase64ByMovieId: posterBase64
+          ? { [String(editingMovieId)]: posterBase64 }
+          : {},
+      });
       await loadAdminMovies(page, false);
       resetEditForm();
       Alert.alert('Movie Updated', `"${trimmedTitle}" changes have been saved.`);
@@ -514,11 +535,6 @@ export default function AdminMovies() {
     },
     [editingMovieId, loadAdminMovies, page, resetEditForm]
   );
-
-  const handleLogout = async () => {
-    await AsyncStorage.removeItem('@active_user');
-    router.replace('/LoginScreen');
-  };
 
   const renderMovieItem = useCallback(
     ({ item }) => (
@@ -584,6 +600,7 @@ export default function AdminMovies() {
               style={styles.clearBtn}
               onPress={() => {
                 setPosterUri('');
+                setPosterBase64(null);
                 setPosterFailed(false);
               }}
             >
@@ -592,20 +609,23 @@ export default function AdminMovies() {
           ) : null}
         </View>
 
-        <Text style={styles.label}>Movie Title</Text>
+        <Text style={styles.label}>Movie Title *</Text>
         <TextInput
-          style={styles.input}
+          style={[styles.input, editErrors.title && styles.inputError]}
           placeholder="Movie title"
           placeholderTextColor="#888"
           value={title}
-          onChangeText={setTitle}
+          onChangeText={(t) => {
+            setTitle(t);
+            clearEditError('title');
+          }}
         />
 
-        <Text style={styles.label}>Category & MTRCB Rating</Text>
+        <Text style={styles.label}>Category &amp; MTRCB Rating *</Text>
         <View style={styles.rowInputs}>
           <View style={{ flex: 1, zIndex: 1000 }}>
             <TextInput
-              style={styles.input}
+              style={[styles.input, editErrors.category && styles.inputError]}
               placeholder="Type or select a category"
               placeholderTextColor="#888"
               value={searchQuery}
@@ -617,7 +637,12 @@ export default function AdminMovies() {
             />
 
             {isDropdownOpen && (
-              <View style={[RegisterScreenStyles.dropdownContainer, styles.dropdownOverride]}>
+              <View
+                style={[
+                  RegisterScreenStyles.dropdownContainer,
+                  styles.dropdownOverride,
+                ]}
+              >
                 <ScrollView nestedScrollEnabled={true} style={{ maxHeight: 150 }}>
                   {filteredCategories.length > 0 ? (
                     filteredCategories.map((item, index) => (
@@ -635,7 +660,7 @@ export default function AdminMovies() {
                       onPress={() => handleSelectCategory(`Others (${searchQuery})`)}
                     >
                       <Text style={RegisterScreenStyles.othersText}>
-                        Others (Use: "{searchQuery}")
+                        Others (Use: &quot;{searchQuery}&quot;)
                       </Text>
                     </TouchableOpacity>
                   )}
@@ -679,38 +704,47 @@ export default function AdminMovies() {
           </View>
         </View>
 
-        <Text style={styles.label}>Ticket Price (₱)</Text>
+        <Text style={styles.label}>Ticket Price (₱) *</Text>
         <TextInput
-          style={styles.input}
+          style={[styles.input, editErrors.ticketPrice && styles.inputError]}
           placeholder="250"
           placeholderTextColor="#888"
           keyboardType="numeric"
           value={ticketPrice}
-          onChangeText={setTicketPrice}
+          onChangeText={(t) => {
+            setTicketPrice(t);
+            clearEditError('ticketPrice');
+          }}
         />
 
-        <Text style={styles.label}>Popularity & Vote Average</Text>
+        <Text style={styles.label}>Popularity &amp; Vote Average</Text>
         <View style={styles.rowInputs}>
           <View style={{ flex: 1 }}>
             <Text style={styles.subLabel}>Popularity</Text>
             <TextInput
-              style={styles.input}
+              style={[styles.input, editErrors.popularity && styles.inputError]}
               placeholder="e.g. 85.5"
               placeholderTextColor="#888"
               keyboardType="decimal-pad"
               value={popularity}
-              onChangeText={setPopularity}
+              onChangeText={(t) => {
+                setPopularity(t);
+                clearEditError('popularity');
+              }}
             />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.subLabel}>Vote Average (0–10)</Text>
             <TextInput
-              style={styles.input}
+              style={[styles.input, editErrors.voteAverage && styles.inputError]}
               placeholder="e.g. 8.2"
               placeholderTextColor="#888"
               keyboardType="decimal-pad"
               value={voteAverage}
-              onChangeText={setVoteAverage}
+              onChangeText={(t) => {
+                setVoteAverage(t);
+                clearEditError('voteAverage');
+              }}
             />
           </View>
         </View>
@@ -762,7 +796,9 @@ export default function AdminMovies() {
       >
         <Text style={styles.btnText}>Prev</Text>
       </Pressable>
-      <Text style={styles.pageIndicator}>Page {page} (Max {PAGE_SIZE})</Text>
+      <Text style={styles.pageIndicator}>
+        Page {page} (Max {PAGE_SIZE})
+      </Text>
       <Pressable
         style={[styles.pageBtn, !hasNextPage && styles.pageBtnDisabled]}
         disabled={!hasNextPage}
@@ -793,14 +829,14 @@ export default function AdminMovies() {
       ) : (
         <FlatList
           data={visibleMovies}
-          keyExtractor={(item) => String(item.movieId)}
+          keyExtractor={(item, idx) => String(item.movieId || idx)}
           renderItem={renderMovieItem}
           initialNumToRender={PAGE_SIZE}
           maxToRenderPerBatch={PAGE_SIZE}
           windowSize={5}
           keyboardShouldPersistTaps="handled"
-          ListHeaderComponent={renderEditForm}
-          ListFooterComponent={renderPaginationFooter}
+          ListHeaderComponent={renderEditForm()}
+          ListFooterComponent={renderPaginationFooter()}
           contentContainerStyle={{ paddingBottom: 140, gap: 10 }}
           refreshControl={
             <RefreshControl
@@ -815,10 +851,6 @@ export default function AdminMovies() {
           }
         />
       )}
-
-      <Pressable style={styles.logoutBtn} onPress={handleLogout}>
-        <Text style={styles.btnText}>Log Out Admin</Text>
-      </Pressable>
     </SafeAreaView>
   );
 }
@@ -857,6 +889,11 @@ const styles = StyleSheet.create({
     color: '#111',
     padding: 10,
     borderRadius: 6,
+  },
+  inputError: {
+    borderWidth: 2,
+    borderColor: '#D62828',
+    backgroundColor: '#FFF5F5',
   },
   ratingSelectBtn: {
     backgroundColor: '#fff',
@@ -974,13 +1011,6 @@ const styles = StyleSheet.create({
     color: '#AAA',
     textAlign: 'center',
     marginTop: 24,
-  },
-  logoutBtn: {
-    backgroundColor: '#334155',
-    padding: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginBottom: 70,
   },
   btnText: { color: '#fff', fontWeight: '700' },
 });

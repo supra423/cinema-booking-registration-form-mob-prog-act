@@ -5,7 +5,6 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { loadMovies } from '../src/services/movieStorage';
 import { cinemas, loadCinemas } from '../src/models/cinema';
-import { getShowtime } from '../src/models/showtimes';
 import { loadShowtimes } from '../src/services/showtimeStorage';
 
 function formatScreeningTime(value) {
@@ -99,16 +98,16 @@ export default function ScheduleScreen() {
     );
   }
 
-  const cinemaSchedule = getShowtime(movie.movieId, cinemaId, movie.showSchedule);
   const moviePrice =
     Number(movie.ticketPrice) > 0 ? Number(movie.ticketPrice) : 250;
-  const basePrice = cinemaSchedule?.ticketPrice ?? moviePrice;
+  const basePrice = moviePrice;
 
   const normalizedRouteMovieId = String(movieId ?? '').trim();
   const normalizedRouteCinemaId = String(cinemaId ?? '').trim();
 
   const adminSlots = customShowtimes
     .filter((item) => {
+      if (item?.isDeleted) return false;
       const itemMovieId = String(item.movieId ?? '').trim();
       const itemCinemaId = String(item.cinemaId ?? '').trim();
 
@@ -125,8 +124,13 @@ export default function ScheduleScreen() {
     })
     .map((item) => {
       const parsedItemPrice = Number(item.ticketPrice);
+      const resolvedShowtimeId =
+        item.id ?? item.showtimeId ?? item.showtime_id ?? '';
       return {
+        id: item.id ?? null,
+        showtimeId: resolvedShowtimeId ? String(resolvedShowtimeId) : '',
         schedule: item.schedule,
+        screenNumber: item.screenNumber || 'Screen 1',
         ticketPrice:
           Number.isFinite(parsedItemPrice) && parsedItemPrice > 0
             ? parsedItemPrice
@@ -135,16 +139,10 @@ export default function ScheduleScreen() {
       };
     });
 
-  const defaultSlots = (cinemaSchedule?.schedules || []).map((schedule) => ({
-    schedule,
-    ticketPrice: basePrice,
-    isAdminSlot: false,
-  }));
-
   const mergedMap = new Map();
-  [...defaultSlots, ...adminSlots].forEach((slot) => {
-    const key = getTimeKey(slot.schedule);
-    if (!mergedMap.has(key) || slot.isAdminSlot) {
+  adminSlots.forEach((slot) => {
+    const key = `${getTimeKey(slot.schedule)}::${slot.screenNumber}`;
+    if (!mergedMap.has(key)) {
       mergedMap.set(key, slot);
     }
   });
@@ -153,14 +151,9 @@ export default function ScheduleScreen() {
   const allSlots = Array.from(mergedMap.values())
     .filter((slot) => {
       const time = new Date(slot.schedule).getTime();
-      return Number.isNaN(time) || time > now;
+      return !Number.isNaN(time) && time > now;
     })
-    .sort((a, b) => {
-      const timeA = new Date(a.schedule).getTime();
-      const timeB = new Date(b.schedule).getTime();
-      if (Number.isNaN(timeA) || Number.isNaN(timeB)) return 0;
-      return timeA - timeB;
-    });
+    .sort((a, b) => new Date(a.schedule).getTime() - new Date(b.schedule).getTime());
 
   return (
     <SafeAreaView style={styles.container}>
@@ -190,9 +183,7 @@ export default function ScheduleScreen() {
         )}
 
         {allSlots.length === 0 ? (
-          <Text style={styles.emptyText}>
-            No upcoming showtimes available for this cinema yet.
-          </Text>
+          <Text style={styles.emptyText}>Showtimes coming soon</Text>
         ) : (
           allSlots.map((slot, index) => (
             <TouchableOpacity
@@ -205,14 +196,16 @@ export default function ScheduleScreen() {
                     movieId: String(movie.movieId),
                     cinemaId: String(cinemaId),
                     schedule: String(slot.schedule),
+                    showtimeId: String(slot.showtimeId || ''),
                     ticketPrice: String(slot.ticketPrice),
                   },
                 })
               }
             >
               <Text style={styles.cardLabel}>
-                {cinema ? `${cinema.name} • ${cinema.hours}` : 'Available screening'}
-                {slot.isAdminSlot ? ' • Admin Schedule' : ''}
+                {cinema
+                  ? `${cinema.name} • ${slot.screenNumber || 'Screen 1'}`
+                  : slot.screenNumber || 'Available screening'}
               </Text>
               <Text style={styles.cardTime}>{formatScreeningTime(slot.schedule)}</Text>
               <Text style={styles.cardAction}>

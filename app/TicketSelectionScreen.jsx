@@ -11,6 +11,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  createBooking,
+  loadBookings,
+} from '../src/services/bookingStorage';
+import {
   fetchMoviesFromApi,
   loadMovies,
   saveMovies,
@@ -38,15 +42,50 @@ function formatScreeningTime(value) {
   });
 }
 
-function getOccupiedSeatsForScreening(bookings, targetMovieId, targetCinemaId, targetSchedule) {
-  const occupied = bookings
-    .filter(
-      (booking) =>
-        String(booking.movieId) === String(targetMovieId) &&
-        String(booking.cinemaId) === String(targetCinemaId) &&
-        String(booking.schedule) === String(targetSchedule)
-    )
-    .flatMap((booking) => booking.seats || []);
+function getOccupiedSeatsForScreening(
+  bookings,
+  targetMovieId,
+  targetCinemaId,
+  targetSchedule,
+  targetShowtimeId
+) {
+  const occupied = (Array.isArray(bookings) ? bookings : [])
+    .filter((booking) => {
+      if (String(booking?.status || '').toLowerCase() === 'cancelled') {
+        return false;
+      }
+
+      const bookingShowtimeId = String(
+        booking?.showtimeId ?? booking?.showtime_id ?? ''
+      ).trim();
+      if (targetShowtimeId && bookingShowtimeId) {
+        return bookingShowtimeId === String(targetShowtimeId).trim();
+      }
+
+      const sameMovie =
+        String(booking?.movieId ?? booking?.movie_id ?? '') ===
+        String(targetMovieId ?? '');
+      const sameCinema =
+        !targetCinemaId ||
+        String(booking?.cinemaId ?? booking?.cinema_id ?? '') ===
+          String(targetCinemaId);
+      const sameSchedule =
+        !targetSchedule ||
+        String(booking?.schedule ?? '') === String(targetSchedule);
+      return sameMovie && sameCinema && sameSchedule;
+    })
+    .flatMap((booking) => {
+      if (Array.isArray(booking?.seats) && booking.seats.length > 0) {
+        return booking.seats;
+      }
+      const seatStr = String(booking?.seatNumber ?? booking?.seat_number ?? '');
+      return seatStr
+        ? seatStr
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    });
 
   return [...new Set(occupied)];
 }
@@ -57,12 +96,14 @@ export default function TicketSelectionScreen() {
     movieId,
     cinemaId,
     schedule,
+    showtimeId,
     ticketPrice,
     quantity: quantityParam,
     selectedSeats: selectedSeatsParam,
   } = useLocalSearchParams();
   const [movie, setMovie] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [quantity, setQuantity] = useState(1);
   const [selectedSeats, setSelectedSeats] = useState([]);
   const [occupiedSeats, setOccupiedSeats] = useState([]);
@@ -102,10 +143,15 @@ export default function TicketSelectionScreen() {
 
         setMovie(selectedMovie || null);
 
-        const storedBookings = await AsyncStorage.getItem('@bookings');
-        const bookings = storedBookings ? JSON.parse(storedBookings) : [];
+        const bookings = await loadBookings();
         setOccupiedSeats(
-          getOccupiedSeatsForScreening(bookings, movieId, cinemaId, schedule)
+          getOccupiedSeatsForScreening(
+            bookings,
+            movieId,
+            cinemaId,
+            schedule,
+            showtimeId
+          )
         );
       } catch (error) {
         setMovie(null);
@@ -115,7 +161,7 @@ export default function TicketSelectionScreen() {
     };
 
     loadSelectedMovie();
-  }, [movieId, cinemaId, schedule, quantityParam, selectedSeatsParam]);
+  }, [movieId, cinemaId, schedule, showtimeId, quantityParam, selectedSeatsParam]);
 
   const validOccupiedCount = occupiedSeats.filter((seat) => {
     const row = seat.charAt(0);
@@ -191,7 +237,7 @@ export default function TicketSelectionScreen() {
   };
 
   const toggleSeat = (seatCode) => {
-    if (occupiedSeats.includes(seatCode) || isSoldOut) return;
+    if (occupiedSeats.includes(seatCode) || isSoldOut || submitting) return;
 
     setSelectedSeats((current) => {
       if (current.includes(seatCode)) {
@@ -209,6 +255,9 @@ export default function TicketSelectionScreen() {
   };
 
   const proceedToPayment = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+
     try {
       const activeUser = await AsyncStorage.getItem('@active_user');
 
@@ -227,6 +276,7 @@ export default function TicketSelectionScreen() {
                     movieId: movie.movieId,
                     cinemaId,
                     schedule,
+                    showtimeId: showtimeId || '',
                     ticketPrice: price.toString(),
                     quantity: quantity.toString(),
                     total: total.toString(),
@@ -241,13 +291,13 @@ export default function TicketSelectionScreen() {
       }
 
       const user = JSON.parse(activeUser);
-      const storedBookings = await AsyncStorage.getItem('@bookings');
-      const bookings = storedBookings ? JSON.parse(storedBookings) : [];
+      const latestBookings = await loadBookings();
       const latestOccupied = getOccupiedSeatsForScreening(
-        bookings,
+        latestBookings,
         movie.movieId,
         cinemaId,
-        schedule
+        schedule,
+        showtimeId
       );
       const conflictingSeat = latestOccupied.find((seat) =>
         selectedSeats.includes(seat)
@@ -262,36 +312,46 @@ export default function TicketSelectionScreen() {
         return;
       }
 
-      const bookingId = `${Date.now()}-${movie.movieId}`;
-      bookings.unshift({
-        bookingId,
-        userId: user.userId || null,
-        userName: user.name || 'Guest',
+      const resolvedShowtimeId = showtimeId ? String(showtimeId).trim() : null;
+
+      const savedBooking = await createBooking({
+        showtimeId: resolvedShowtimeId,
+        showtime_id: resolvedShowtimeId,
+        userId: user.userId || user.id || null,
+        user_id: user.userId || user.id || null,
+        userName: user.name || user.username || 'Guest',
         userEmail: user.email,
         movieId: movie.movieId,
         movieTitle: movie.title,
-        cinemaId: cinemaId || 'unknown',
+        cinemaId: cinemaId || null,
         schedule: schedule || null,
         quantity,
         ticketPrice: price,
         total,
         seats: selectedSeats,
+        seatNumber: selectedSeats.join(', '),
         paymentStatus: 'pending',
-        createdAt: new Date().toISOString(),
+        status: 'confirmed',
+        bookedAt: new Date().toISOString(),
       });
-
-      await AsyncStorage.setItem('@bookings', JSON.stringify(bookings));
 
       router.push({
         pathname: '/PaymentScreen',
-        params: { bookingId },
+        params: { bookingId: savedBooking.bookingId },
       });
     } catch (error) {
-      Alert.alert('Error', 'Failed to proceed to payment.');
+      Alert.alert(
+        'Booking Error',
+        error?.message || 'Failed to save booking and proceed to payment.'
+      );
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleBookTickets = () => {
+    if (submitting) return;
+
     if (isSoldOut || quantity <= 0) {
       Alert.alert(
         'Sold Out',
@@ -346,9 +406,9 @@ export default function TicketSelectionScreen() {
         <TouchableOpacity
           style={[
             styles.control,
-            (isSoldOut || quantity <= 1) && styles.controlDisabled,
+            (isSoldOut || submitting || quantity <= 1) && styles.controlDisabled,
           ]}
-          disabled={isSoldOut || quantity <= 1}
+          disabled={isSoldOut || submitting || quantity <= 1}
           onPress={() => changeQuantity(quantity - 1)}
         >
           <Text style={styles.controlText}>-</Text>
@@ -357,10 +417,10 @@ export default function TicketSelectionScreen() {
         <TouchableOpacity
           style={[
             styles.control,
-            (isSoldOut || quantity >= maxSelectableTickets) &&
+            (isSoldOut || submitting || quantity >= maxSelectableTickets) &&
               styles.controlDisabled,
           ]}
-          disabled={isSoldOut || quantity >= maxSelectableTickets}
+          disabled={isSoldOut || submitting || quantity >= maxSelectableTickets}
           onPress={() => changeQuantity(quantity + 1)}
         >
           <Text style={styles.controlText}>+</Text>
@@ -390,7 +450,7 @@ export default function TicketSelectionScreen() {
               return (
                 <TouchableOpacity
                   key={seatCode}
-                  disabled={occupied || isSoldOut}
+                  disabled={occupied || isSoldOut || submitting}
                   onPress={() => toggleSeat(seatCode)}
                   style={[
                     styles.seat,
@@ -418,12 +478,15 @@ export default function TicketSelectionScreen() {
       <Text style={styles.total}>Total: ₱{total}</Text>
 
       <TouchableOpacity
-        style={[styles.bookButton, isSoldOut && styles.controlDisabled]}
-        disabled={isSoldOut}
+        style={[
+          styles.bookButton,
+          (isSoldOut || submitting) && styles.controlDisabled,
+        ]}
+        disabled={isSoldOut || submitting}
         onPress={handleBookTickets}
       >
         <Text style={styles.bookButtonText}>
-          {isSoldOut ? 'Sold Out' : 'Book Tickets'}
+          {isSoldOut ? 'Sold Out' : submitting ? 'Saving...' : 'Book Tickets'}
         </Text>
       </TouchableOpacity>
     </ScrollView>
